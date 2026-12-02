@@ -84,8 +84,7 @@ jobs:
                   "baseURL": "https://integrate.api.nvidia.com/v1",
                   "apiKey": "{env:NVIDIA_API_KEY}"
                 },
-                "models": {
-                  "qwen/qwen3-coder-480b-a35b-instruct": { "name": "Qwen3 Coder 480B" }
+                "model": "nvidia/moonshotai/kimi-k3.1-pro"
                 }
               }
             },
