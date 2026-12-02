@@ -1,0 +1,121 @@
+name: Bot
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Task for the agent (manual test run)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+
+env:
+  APP_SLUG: "bronya-alexeievna-zaychik"
+
+jobs:
+  bot:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (contains(github.event.comment.body, '@bronya') &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+                github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Mint a token for the app
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.BRONYA_APP_ID }}
+          private-key: ${{ secrets.BRONYA_APP_PRIVATE_KEY }}
+
+      - name: Checkout (as the bot)
+        uses: actions/checkout@v4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+
+      - name: Build the task prompt
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TASK: ${{ inputs.task }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          PROMPT_FILE="$RUNNER_TEMP/task.md"
+          {
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "Task: $INPUT_TASK"
+            else
+              echo "Task from issue/PR #$ISSUE_NUMBER: $ISSUE_TITLE"
+              echo
+              echo "Issue/PR body:"
+              echo "$ISSUE_BODY"
+              echo
+              echo "Request:"
+              echo "$COMMENT_BODY"
+            fi
+          } > "$PROMPT_FILE"
+          echo "PROMPT_FILE=$PROMPT_FILE" >> "$GITHUB_ENV"
+
+      # The agent's brain: NVIDIA NIM (the user's own API key,
+      # kept in the NVIDIA_API_KEY repository secret) driven by
+      # the open-source OpenCode CLI.
+      - name: Install OpenCode and point it at NVIDIA NIM
+        run: |
+          npm install -g opencode-ai
+          cat > opencode.json << 'EOF'
+          {
+            "$schema": "https://opencode.ai/config.json",
+            "provider": {
+              "nvidia": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "NVIDIA NIM",
+                "options": {
+                  "baseURL": "https://integrate.api.nvidia.com/v1",
+                  "apiKey": "{env:NVIDIA_API_KEY}"
+                },
+                "models": {
+                  "qwen/qwen3-coder-480b-a35b-instruct": { "name": "Qwen3 Coder 480B" }
+                }
+              }
+            },
+            "model": "nvidia/qwen/qwen3-coder-480b-a35b-instruct"
+          }
+          EOF
+          opencode --version
+
+      - name: Run the agent, push and open PR as the bot
+        timeout-minutes: 20
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          BRANCH="bot/run-${{ github.run_id }}"
+          git checkout -b "$BRANCH"
+          PROMPT="$(cat "$PROMPT_FILE")"
+          opencode run --print-logs "$PROMPT"
+          rm -f opencode.json
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes; nothing to open a PR for."
+            exit 0
+          fi
+          BOT_ID="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${BOT_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git commit -m "automated changes (run ${{ github.run_id }})"
+          git push origin "$BRANCH"
+          gh pr create \
+            --title "automated changes (run ${{ github.run_id }})" \
+            --body "Opened automatically. Trigger: ${{ github.event_name }}. Please review carefully before merging." \
+            --head "$BRANCH"

@@ -1,0 +1,81 @@
+name: Bronya PR Notify
+
+# Bronya bao tin ve Discord moi khi co pull request:
+# mo moi, mo lai, san sang review, merge, hoac dong (khong merge).
+# Chi can 1 secret: DISCORD_WEBHOOK_URL (Repository secret cua repo).
+# Khong can token cua App - nhung PR do Bronya mo bang App token
+# van kich hoat duoc workflow nay, nen Bronya nop PR la Discord bao ngay.
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, closed]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Discord notification
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ACTION: ${{ github.event.action }}
+          MERGED: ${{ github.event.pull_request.merged }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          AUTHOR_AVATAR: ${{ github.event.pull_request.user.avatar_url }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::warning::Secret DISCORD_WEBHOOK_URL chua duoc cai - bo qua."
+            exit 0
+          fi
+
+          if [ "$ACTION" = "closed" ] && [ "$MERGED" = "true" ]; then
+            STATUS="Đã merge"
+            COLOR=9000933
+          elif [ "$ACTION" = "closed" ]; then
+            STATUS="Đã đóng (không merge)"
+            COLOR=15548997
+          elif [ "$ACTION" = "reopened" ]; then
+            STATUS="Mở lại"
+            COLOR=16705372
+          elif [ "$ACTION" = "ready_for_review" ]; then
+            STATUS="Sẵn sàng để review"
+            COLOR=5763719
+          else
+            STATUS="Mới mở"
+            COLOR=5763719
+          fi
+
+          jq -n \
+            --arg username "Bronya" \
+            --arg title "#$PR_NUMBER $PR_TITLE" \
+            --arg url "$PR_URL" \
+            --arg author "$AUTHOR" \
+            --arg avatar "$AUTHOR_AVATAR" \
+            --arg status "$STATUS" \
+            --arg repo "$REPO" \
+            --arg branches "$HEAD_REF → $BASE_REF" \
+            --argjson color "$COLOR" \
+            '{
+              username: $username,
+              embeds: [
+                {
+                  title: $title,
+                  url: $url,
+                  color: $color,
+                  author: { name: $author, icon_url: $avatar },
+                  fields: [
+                    { name: "Trạng thái", value: $status, inline: true },
+                    { name: "Repo", value: $repo, inline: true },
+                    { name: "Nhánh", value: $branches, inline: false }
+                  ],
+                  footer: { text: "Bronya • GitHub" },
+                  timestamp: (now | todateiso8601)
+                }
+              ]
+            }' \
+          | curl -s -X POST -H "Content-Type: application/json" -d @- "$WEBHOOK_URL"
