@@ -85,11 +85,11 @@ jobs:
                   "apiKey": "{env:NVIDIA_API_KEY}"
                 },
                 "models": {
-                  "qwen/qwen3-coder-480b-a35b-instruct": { "name": "Qwen3 Coder 480B" }
+                  "moonshotai/kimi-k3.1-pro": { "name": "Kimi K3.1 Pro" }
                 }
               }
             },
-            "model": "nvidia/qwen/qwen3-coder-480b-a35b-instruct"
+            "model": "nvidia/moonshotai/kimi-k3.1-pro"
           }
           EOF
           opencode --version
@@ -100,7 +100,7 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          BRANCH="bot/run-${{ github.run_id }}"
+          BRANCH="bronya/task-${{ github.run_id }}"
           git checkout -b "$BRANCH"
           PROMPT="$(cat "$PROMPT_FILE")"
           opencode run --print-logs "$PROMPT"

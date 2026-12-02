@@ -9,7 +9,7 @@
 ![Version](https://img.shields.io/badge/version-0.1.0--pre-7C3AED)
 ![Rust](https://img.shields.io/badge/Rust-edition%202021-000000?logo=rust&logoColor=white)
 ![serenity](https://img.shields.io/badge/serenity-0.12.5-5865F2)
-![Tests](https://img.shields.io/badge/tests-126%20passing-57F287)
+![Tests](https://img.shields.io/badge/tests-127%20passing-57F287)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 [Features](#-features) · [Installation](#-installation) · [Quick start](#-quick-start) · [Project structure](#-project-structure) · [Documentation](#-documentation)
@@ -51,7 +51,7 @@ The public API uses framework-owned types (`Embed`, `Color`, option builders) in
 - Typed slash parameters, including enum parameters via `#[param(choices = [...])]`
 
 **Events**
-- 80 gateway events forwarded as simple async handlers, plus a raw-event hook for everything else
+- 78 gateway events forwarded as simple async handlers, plus a raw-event hook for everything else
 
 **Voice**
 - Join/leave, playback with a music queue, powered by songbird with DAVE support
@@ -139,7 +139,7 @@ DiscordRust/
 │   │   ├── client/          # The Bot builder and dispatchers
 │   │   ├── ext/commands/    # Prefix commands, cogs, checks, cooldowns,
 │   │   │                    # max-concurrency, context helpers
-│   │   ├── gateway/         # Event forwarding (80 events + raw hook)
+│   │   ├── gateway/         # Event forwarding (78 events + raw hook)
 │   │   ├── http/            # HTTP client wrapper
 │   │   ├── interaction/     # Interaction plumbing
 │   │   ├── model/           # Framework-owned types: Embed, Color, …
@@ -149,7 +149,6 @@ DiscordRust/
 │   └── examples/            # full_bot
 ├── discord_macros/          # Proc macros: #[command], #[slash],
 │                            # #[hybrid], #[cog], #[param], …
-├── docs/                    # Design notes & documentation site sources
 └── USAGE.md                 # Practical user guide
 ```
 
