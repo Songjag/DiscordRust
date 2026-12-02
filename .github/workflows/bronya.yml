@@ -84,7 +84,8 @@ jobs:
                   "baseURL": "https://integrate.api.nvidia.com/v1",
                   "apiKey": "{env:NVIDIA_API_KEY}"
                 },
-                "model": "nvidia/moonshotai/kimi-k3.1-pro"
+                "models": {
+                  "moonshotai/kimi-k3.1-pro": { "name": "Kimi K3.1 Pro" }
                 }
               }
             },
