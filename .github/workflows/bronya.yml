@@ -89,7 +89,7 @@ jobs:
                 }
               }
             },
-            "model": "nvidia/qwen/qwen3-coder-480b-a35b-instruct"
+            "model": "nvidia/moonshotai/kimi-k3.1-pro"
           }
           EOF
           opencode --version
