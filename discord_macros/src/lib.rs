@@ -184,26 +184,91 @@ struct CmdAttrs {
     error_handler: Option<Expr>,
     name_localizations: Vec<(String, String)>,
     description_localizations: Vec<(String, String)>,
+    /// First localization parse/validation error, if any; the
+    /// proc-macro entry points turn it into a `compile_error!`.
+    localization_error: Option<String>,
     max_concurrency: Option<u32>,
     concurrency_per: Option<String>,
     concurrency_wait: bool,
 }
 
+/// Locale codes Discord accepts for command/option localizations.
+const DISCORD_LOCALES: &[&str] = &[
+    "id", "da", "de", "en-GB", "en-US", "es-ES", "es-419", "fr", "hr", "it", "lt", "hu", "nl",
+    "no", "pl", "pt-BR", "ro", "fi", "sv-SE", "vi", "tr", "cs", "el", "bg", "ru", "uk", "hi",
+    "th", "zh-CN", "ja", "zh-TW", "ko",
+];
+
 /// Parse a `locale=text; locale=text` localization list, as used by
 /// `name_localizations = "..."` and `description_localizations = "..."`.
-fn parse_localizations(text: &str) -> Vec<(String, String)> {
-    text.split(';')
-        .filter_map(|pair| {
-            let (locale, value) = pair.split_once('=')?;
-            let locale = locale.trim();
-            let value = value.trim();
-            if locale.is_empty() || value.is_empty() {
-                None
-            } else {
-                Some((locale.to_owned(), value.to_owned()))
-            }
-        })
-        .collect()
+///
+/// Strict: a malformed entry, an unknown locale code or a duplicate
+/// locale is an error (surfaced as a compile error by the caller),
+/// never silently dropped — previously a value containing `;` was
+/// truncated without any signal, and a typo'd locale only failed as a
+/// Discord 400 at sync time.
+fn parse_localizations(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for pair in text.split(';') {
+        let pair = pair.trim();
+        if pair.is_empty() {
+            continue;
+        }
+        let Some((locale, value)) = pair.split_once('=') else {
+            return Err(format!(
+                "invalid localization entry \"{pair}\" (expected \"locale=text\")"
+            ));
+        };
+        let locale = locale.trim();
+        let value = value.trim();
+        if !DISCORD_LOCALES.contains(&locale) {
+            return Err(format!("unknown Discord locale \"{locale}\""));
+        }
+        if value.is_empty() {
+            return Err(format!("empty localization text for locale \"{locale}\""));
+        }
+        if out.iter().any(|(known, _)| known == locale) {
+            return Err(format!("duplicate localization for locale \"{locale}\""));
+        }
+        out.push((locale.to_owned(), value.to_owned()));
+    }
+    Ok(out)
+}
+
+/// Parse a `locale:Label=Text; ...` choice-localization list, as used
+/// by `#[param(choice_localizations = "...")]`. Entries come back as
+/// `(label, locale, text)`; strict like [`parse_localizations`].
+fn parse_choice_localizations(text: &str) -> Result<Vec<(String, String, String)>, String> {
+    let mut out = Vec::new();
+    for entry in text.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((locale, rest)) = entry.split_once(':') else {
+            return Err(format!(
+                "invalid choice localization \"{entry}\" (expected \"locale:Label=Text\")"
+            ));
+        };
+        let Some((label, name)) = rest.split_once('=') else {
+            return Err(format!(
+                "invalid choice localization \"{entry}\" (expected \"locale:Label=Text\")"
+            ));
+        };
+        let locale = locale.trim();
+        if !DISCORD_LOCALES.contains(&locale) {
+            return Err(format!("unknown Discord locale \"{locale}\""));
+        }
+        let label = label.trim();
+        let name = name.trim();
+        if label.is_empty() || name.is_empty() {
+            return Err(format!(
+                "choice localization \"{entry}\" needs a non-empty label and text"
+            ));
+        }
+        out.push((label.to_owned(), locale.to_owned(), name.to_owned()));
+    }
+    Ok(out)
 }
 
 /// Build the `.max_concurrency(...)` builder call for a command, or an
@@ -212,10 +277,15 @@ fn max_concurrency_call(
     number: Option<u32>,
     per: Option<&str>,
     wait: bool,
+    hybrid_key: Option<&proc_macro2::TokenStream>,
 ) -> proc_macro2::TokenStream {
     let Some(number) = number else {
         return quote!();
     };
+    if number == 0 {
+        return quote!(compile_error!("max_concurrency must be at least 1"));
+    }
+    let key = hybrid_key.map(|key| quote!(.with_hybrid_key(#key)));
     let per = match per.unwrap_or("user") {
         "user" => quote!(User),
         "guild" => quote!(Guild),
@@ -228,7 +298,7 @@ fn max_concurrency_call(
             return quote!(compile_error!(#message));
         }
     };
-    quote!(.max_concurrency(::discord::ext::commands::MaxConcurrency::new(#number).per(::discord::ext::commands::ConcurrencyScope::#per).wait(#wait)))
+    quote!(.max_concurrency(::discord::ext::commands::MaxConcurrency::new(#number).per(::discord::ext::commands::ConcurrencyScope::#per).wait(#wait) #key))
 }
 
 fn parse_cmd_attrs(attr: &proc_macro2::TokenStream) -> CmdAttrs {
@@ -270,7 +340,10 @@ fn parse_cmd_attrs(attr: &proc_macro2::TokenStream) -> CmdAttrs {
                             lit: Lit::Str(s), ..
                         }) = &nv.value
                         {
-                            out.name_localizations = parse_localizations(&s.value());
+                            match parse_localizations(&s.value()) {
+                                Ok(pairs) => out.name_localizations = pairs,
+                                Err(message) => out.localization_error = Some(message),
+                            }
                         }
                     }
                     Some("description_localizations") => {
@@ -278,7 +351,10 @@ fn parse_cmd_attrs(attr: &proc_macro2::TokenStream) -> CmdAttrs {
                             lit: Lit::Str(s), ..
                         }) = &nv.value
                         {
-                            out.description_localizations = parse_localizations(&s.value());
+                            match parse_localizations(&s.value()) {
+                                Ok(pairs) => out.description_localizations = pairs,
+                                Err(message) => out.localization_error = Some(message),
+                            }
                         }
                     }
                     Some("aliases") => {
@@ -605,7 +681,10 @@ pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = proc_macro2::TokenStream::from(attr);
     let func = parse_macro_input!(item as ItemFn);
     let attrs = parse_cmd_attrs(&attr2);
-    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait);
+    if let Some(message) = &attrs.localization_error {
+        return quote! { compile_error!(#message); #func }.into();
+    }
+    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait, None);
 
     let fn_name = &func.sig.ident;
     let fn_vis = &func.vis;
@@ -676,7 +755,10 @@ pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 // Static registration choices are deliberately literals, never arbitrary expressions.
-fn slash_choices(expr: &Expr, kind: &str) -> syn::Result<Vec<proc_macro2::TokenStream>> {
+fn slash_choices(
+    expr: &Expr,
+    kind: &str,
+) -> syn::Result<(Vec<proc_macro2::TokenStream>, Vec<String>)> {
     let Expr::Array(array) = expr else {
         return Err(syn::Error::new_spanned(
             expr,
@@ -695,7 +777,7 @@ fn slash_choices(expr: &Expr, kind: &str) -> syn::Result<Vec<proc_macro2::TokenS
             "choices must contain 1..=25 entries",
         ));
     }
-    array.elems.iter().map(|entry| {
+    Ok(array.elems.iter().map(|entry| {
         let (label, value) = match entry {
             Expr::Tuple(tuple) if tuple.elems.len() == 2 => {
                 let Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(label), .. }) = &tuple.elems[0] else {
@@ -719,14 +801,14 @@ fn slash_choices(expr: &Expr, kind: &str) -> syn::Result<Vec<proc_macro2::TokenS
                 if text.is_empty() || text.chars().count() > 100 {
                     return Err(syn::Error::new_spanned(value, "choice string must contain 1..=100 characters"));
                 }
-                Ok(quote!(.string_choice(#label, #text)))
+                Ok((quote!(.string_choice(#label, #text)), label))
             }
             ("i64", Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(number), .. }))
                 if matches!(number.suffix(), "" | "i64") => {
                 let text = format!("{}{}", if negative { "-" } else { "" }, number.base10_digits());
                 let number: i32 = text.parse().map_err(|_| syn::Error::new_spanned(value,
                     "static integer choice must fit i32 (Serenity registration limit); i64 arguments/autocomplete remain supported"))?;
-                Ok(quote!(.int_choice(#label, #number)))
+                Ok((quote!(.int_choice(#label, #number)), label))
             }
             ("f64", Expr::Lit(syn::ExprLit { lit: syn::Lit::Float(number), .. }))
                 if matches!(number.suffix(), "" | "f64") => {
@@ -735,11 +817,13 @@ fn slash_choices(expr: &Expr, kind: &str) -> syn::Result<Vec<proc_macro2::TokenS
                 if !number.is_finite() || number.abs() > 9_007_199_254_740_992.0 {
                     return Err(syn::Error::new_spanned(value, "choice number must be finite and within Discord's +/-2^53 range"));
                 }
-                Ok(quote!(.number_choice(#label, #number)))
+                Ok((quote!(.number_choice(#label, #number)), label))
             }
             _ => Err(syn::Error::new_spanned(value, "choice value literal must match the parameter type (String, i64 or f64)")),
         }
-    }).collect()
+    }).collect::<syn::Result<Vec<_>>>()?
+    .into_iter()
+    .unzip())
 }
 
 // Typed slash parameters. Keep metadata and extraction together for standalone,
@@ -813,6 +897,8 @@ fn slash_params(
         let mut max = None;
         let mut autocomplete = None;
         let mut choices = None;
+        let mut choice_labels: Vec<String> = Vec::new();
+        let mut choice_localizations: Vec<(String, String, String)> = Vec::new();
         let mut name_localizations: Vec<(String, String)> = Vec::new();
         let mut description_localizations: Vec<(String, String)> = Vec::new();
         for attr in &param.attrs {
@@ -858,7 +944,16 @@ fn slash_params(
                     }
                     let expr: Expr = meta.value()?.parse()?;
                     let effective_kind = if builtin { kind.as_str() } else { "String" };
-                    choices = Some(slash_choices(&expr, effective_kind)?);
+                    let (tokens, labels) = slash_choices(&expr, effective_kind)?;
+                    choices = Some(tokens);
+                    choice_labels = labels;
+                } else if meta.path.is_ident("choice_localizations") {
+                    if !choice_localizations.is_empty() {
+                        return Err(meta.error("duplicate choice_localizations"));
+                    }
+                    let text = meta.value()?.parse::<syn::LitStr>()?.value();
+                    choice_localizations = parse_choice_localizations(&text)
+                        .map_err(|message| meta.error(message))?;
                 } else if meta.path.is_ident("min") || meta.path.is_ident("max") {
                     let value: Expr = meta.value()?.parse()?;
                     let text = quote!(#value).to_string().replace([' ', '_'], "");
@@ -875,13 +970,14 @@ fn slash_params(
                     }
                 } else if meta.path.is_ident("name_localizations") {
                     let text = meta.value()?.parse::<syn::LitStr>()?.value();
-                    name_localizations = parse_localizations(&text);
+                    name_localizations = parse_localizations(&text).map_err(|message| meta.error(message))?;
                 } else if meta.path.is_ident("description_localizations") {
                     let text = meta.value()?.parse::<syn::LitStr>()?.value();
-                    description_localizations = parse_localizations(&text);
+                    description_localizations =
+                    parse_localizations(&text).map_err(|message| meta.error(message))?;
                 } else {
                     return Err(meta.error(
-                        "expected describe, rename, min, max, choices, name_localizations or description_localizations",
+                        "expected describe, rename, min, max, choices, choice_localizations, name_localizations or description_localizations",
                     ));
                 }
                 Ok(())
@@ -941,7 +1037,18 @@ fn slash_params(
                 "choices and autocomplete cannot be combined on the same parameter",
             ));
         }
+        for (label, _, _) in &choice_localizations {
+            if !choice_labels.iter().any(|known| known == label) {
+                return Err(syn::Error::new_spanned(
+                    param,
+                    format!("choice_localizations refers to unknown choice \"{label}\""),
+                ));
+            }
+        }
         let choices = choices.unwrap_or_default();
+        let choice_localized = choice_localizations
+            .iter()
+            .map(|(label, locale, text)| quote!(.choice_localized(#label, #locale, #text)));
         let min = min.map(|value| quote!(.min(#value)));
         let max = max.map(|value| quote!(.max(#value)));
         let autocomplete = autocomplete.map(|provider| quote!(
@@ -956,7 +1063,7 @@ fn slash_params(
             .iter()
             .map(|(locale, text)| quote!(.description_localized(#locale, #text)));
         if builtin {
-            options.push(quote!(.option(::discord::app_commands::SlashParameter::new::<#ty>(#name, #description) #min #max #(#choices)* #autocomplete #(#name_localized)* #(#description_localized)*)));
+            options.push(quote!(.option(::discord::app_commands::SlashParameter::new::<#ty>(#name, #description) #min #max #(#choices)* #(#choice_localized)* #autocomplete #(#name_localized)* #(#description_localized)*)));
             extracts.push(quote!(let #ident: #ty = <#ty as ::discord::app_commands::SlashArgument>::extract(&ctx, #name)?;));
         } else {
             if choices.is_empty() {
@@ -976,7 +1083,7 @@ fn slash_params(
             } else {
                 quote!(String)
             };
-            options.push(quote!(.option(::discord::app_commands::SlashParameter::new::<#register_ty>(#name, #description) #(#choices)* #(#name_localized)* #(#description_localized)*)));
+            options.push(quote!(.option(::discord::app_commands::SlashParameter::new::<#register_ty>(#name, #description) #(#choices)* #(#choice_localized)* #(#name_localized)* #(#description_localized)*)));
             let convert_error = quote!(::discord::error::ConversionError::ParseFailed {
                 input: __raw.clone(),
                 target_type: "slash argument",
@@ -1026,6 +1133,9 @@ pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = proc_macro2::TokenStream::from(attr);
     let func = parse_macro_input!(item as ItemFn);
     let attrs = parse_cmd_attrs(&attr2);
+    if let Some(message) = &attrs.localization_error {
+        return quote! { compile_error!(#message); #func }.into();
+    }
 
     let fn_name = &func.sig.ident;
     let fn_vis = &func.vis;
@@ -1054,7 +1164,7 @@ pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
             .map(|(locale, text)| quote!((#locale.to_string(), #text.to_string())));
         quote!(.localizations(::std::vec![#(#name_pairs),*], ::std::vec![#(#description_pairs),*]))
     };
-    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait);
+    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait, None);
 
     let cooldown = attrs.cooldown.as_ref().map(|spec| {
         quote! {
@@ -1148,7 +1258,7 @@ pub fn context_menu(attr: TokenStream, item: TokenStream) -> TokenStream {
             });
         } else if meta.path.is_ident("name_localizations") {
             let text = meta.value()?.parse::<syn::LitStr>()?.value();
-            name_localizations = parse_localizations(&text);
+            name_localizations = parse_localizations(&text).map_err(|message| meta.error(message))?;
         } else {
             return Err(meta.error("expected name, kind or name_localizations"));
         }
@@ -1202,6 +1312,9 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = proc_macro2::TokenStream::from(attr);
     let func = parse_macro_input!(item as ItemFn);
     let attrs = parse_cmd_attrs(&attr2);
+    if let Some(message) = &attrs.localization_error {
+        return quote! { compile_error!(#message); #func }.into();
+    }
 
     let fn_name = &func.sig.ident;
     let fn_vis = &func.vis;
@@ -1246,7 +1359,7 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
             .map(|(locale, text)| quote!((#locale.to_string(), #text.to_string())));
         quote!(.localizations(::std::vec![#(#name_pairs),*], ::std::vec![#(#description_pairs),*]))
     };
-    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait);
+    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait, Some(&hybrid_key));
 
     let cooldown = build_check_cooldown_with_key(&None, &attrs.cooldown, Some(&hybrid_key));
 
@@ -2508,7 +2621,26 @@ fn cog_impl_logic(input: ItemImpl, group: Option<&str>) -> proc_macro2::TokenStr
                     .map(|a| a.tokens.clone())
                     .unwrap_or_default(),
             );
-            let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait);
+            if let Some(message) = &attrs.localization_error {
+                return quote!(compile_error!(#message););
+            }
+            let max_concurrency_call = {
+                let hybrid_key = hybrid.map(|_| {
+                    quote!(concat!(
+                        module_path!(),
+                        "::",
+                        stringify!(#self_ty),
+                        "::",
+                        stringify!(#name)
+                    ))
+                });
+                max_concurrency_call(
+                    attrs.max_concurrency,
+                    attrs.concurrency_per.as_deref(),
+                    attrs.concurrency_wait,
+                    hybrid_key.as_ref(),
+                )
+            };
             let cmd_name = attrs
                 .name
                 .clone()

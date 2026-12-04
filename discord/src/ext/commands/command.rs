@@ -105,20 +105,33 @@ impl Command {
         std::iter::once(self.name.as_str()).chain(self.aliases.iter().map(String::as_str))
     }
 
+    /// Acquire this command's concurrency permit, if it has a
+    /// `max_concurrency` spec. Shared by [`Command::invoke`] and the
+    /// bot dispatcher so both paths enforce the limit identically.
+    pub(crate) async fn acquire_permit(
+        &self,
+        ctx: &Context,
+    ) -> Result<Option<super::concurrency::ConcurrencyPermit>> {
+        match &self.max_concurrency {
+            Some(spec) => Ok(Some(
+                self.concurrency_limiter
+                    .acquire(spec, ctx.author().id, ctx.guild_id(), ctx.channel_id())
+                    .await?,
+            )),
+            None => Ok(None),
+        }
+    }
+
     pub async fn invoke(&self, ctx: Context) -> Result<()> {
         for check in &self.checks {
             check.run(&ctx).await?;
         }
+        // discord.py order: checks → permit → argument parsing →
+        // cooldown → callback, so a fail-fast rejection never
+        // consumes a cooldown use.
+        let _permit = self.acquire_permit(&ctx).await?;
         let prepared = (self.prepare)(ctx.clone()).await?;
         self.consume_cooldown(&ctx).await?;
-        let _permit = match &self.max_concurrency {
-            Some(spec) => Some(
-                self.concurrency_limiter
-                    .acquire(spec, ctx.author().id, ctx.guild_id(), ctx.channel_id())
-                    .await?,
-            ),
-            None => None,
-        };
         prepared.await
     }
 

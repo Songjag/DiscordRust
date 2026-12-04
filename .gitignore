@@ -1,4 +1,9 @@
 target
 .idea
 .env
-dcr
+
+FIXES.md
+USAGE.en.md
+docs
+target
+.env

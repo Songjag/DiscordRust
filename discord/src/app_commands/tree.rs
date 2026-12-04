@@ -17,6 +17,17 @@ use crate::model::GuildId;
 type Definitions = BTreeMap<(String, Option<ContextMenuKind>), CreateCommand>;
 type Menus = HashMap<(String, ContextMenuKind), ContextMenuCommand>;
 
+/// One application-command registration scope: the global scope, or a
+/// single guild's scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CommandScope {
+    /// Commands available in every guild (and DMs); changes may take
+    /// up to an hour to propagate.
+    Global,
+    /// Commands registered in one guild only; changes are immediate.
+    Guild(GuildId),
+}
+
 /// Application-command registry, analogous to `discord.app_commands.CommandTree`.
 #[derive(Debug, Default, Clone)]
 pub struct CommandTree {
@@ -353,6 +364,93 @@ impl CommandTree {
         }
         Ok(())
     }
+
+    /// Execute the full sync plan: replace the global scope (or, when
+    /// `guild_sync` is set, that guild with the global definitions
+    /// projected into it) plus every guild that has explicit
+    /// registrations. Returns the `(scope, command count)` pairs that
+    /// were written, for logging. This is the same operation the bot
+    /// performs on ready; it is public so maintenance tools and admin
+    /// commands can re-sync without restarting the bot.
+    pub async fn sync_all(
+        &self,
+        http: &Http,
+        guild_sync: Option<GuildId>,
+    ) -> Result<Vec<(Option<GuildId>, usize)>> {
+        let plan = self.sync_plan(guild_sync)?;
+        let mut written = Vec::with_capacity(plan.len());
+        for (target, definitions) in plan {
+            let count = definitions.len();
+            match target {
+                Some(guild) => {
+                    guild
+                        .set_commands(http.serenity(), definitions)
+                        .await
+                        .map_err(ApiError)?;
+                }
+                None => {
+                    serenity::model::application::Command::set_global_commands(
+                        http.serenity(),
+                        definitions,
+                    )
+                    .await
+                    .map_err(ApiError)?;
+                }
+            }
+            written.push((target, count));
+        }
+        Ok(written)
+    }
+
+    /// Delete every application command in one scope by replacing it
+    /// with an empty list. Destructive and explicit: nothing in the
+    /// framework calls this automatically.
+    pub async fn clear_commands(http: &Http, scope: CommandScope) -> Result<()> {
+        let empty: Vec<CreateCommand> = Vec::new();
+        match scope {
+            CommandScope::Global => {
+                serenity::model::application::Command::set_global_commands(
+                    http.serenity(),
+                    empty,
+                )
+                .await
+                .map_err(ApiError)?;
+            }
+            CommandScope::Guild(guild) => {
+                guild
+                    .set_commands(http.serenity(), empty)
+                    .await
+                    .map_err(ApiError)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete commands from the global scope and, when `guild_sync`
+    /// is set, from that guild as well — the cleanup counterpart of a
+    /// guild-sync setup, where stale registrations are exactly what
+    /// needs removing. Guilds the bot merely sits in are NOT touched.
+    /// Returns the scopes that were cleared.
+    pub async fn clear_all(
+        http: &Http,
+        guild_sync: Option<GuildId>,
+    ) -> Result<Vec<CommandScope>> {
+        let targets = clear_targets(guild_sync);
+        for scope in &targets {
+            Self::clear_commands(http, *scope).await?;
+        }
+        Ok(targets)
+    }
+}
+
+/// Scopes cleared by [`CommandTree::clear_all`]: always the global
+/// scope, plus the guild-sync guild when one is configured.
+fn clear_targets(guild_sync: Option<GuildId>) -> Vec<CommandScope> {
+    let mut targets = vec![CommandScope::Global];
+    if let Some(guild) = guild_sync {
+        targets.push(CommandScope::Guild(guild));
+    }
+    targets
 }
 
 #[cfg(test)]
@@ -362,6 +460,16 @@ mod tests {
     use crate::ext::commands::Cooldown;
     use serenity::json::{from_value, json, to_value, Value};
     use std::sync::Arc;
+
+    #[test]
+    fn clear_targets_cover_global_and_sync_guild() {
+        assert_eq!(clear_targets(None), vec![CommandScope::Global]);
+        let guild = GuildId::new(42);
+        assert_eq!(
+            clear_targets(Some(guild)),
+            vec![CommandScope::Global, CommandScope::Guild(guild)]
+        );
+    }
 
     fn leaf(name: &str) -> SlashCommand {
         SlashCommand::builder(

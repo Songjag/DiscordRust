@@ -225,6 +225,15 @@ impl SlashCommandGroup {
         }
     }
 
+    pub(crate) fn share_hybrid_limiters(
+        &mut self,
+        pool: &crate::ext::commands::concurrency::HybridLimiters,
+    ) {
+        for command in self.commands.values_mut() {
+            pool.share(&command.max_concurrency, &mut command.concurrency_limiter);
+        }
+    }
+
     /// Iterate over all sub-commands.
     pub fn commands(&self) -> impl Iterator<Item = &SlashCommand> {
         self.commands.values()

@@ -1,0 +1,13 @@
+[package]
+name = "discordrust-test-bot"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+# Everything (commands, views, modals, voice) goes through the framework;
+# this bot has no direct Serenity dependency.
+discord = { path = "../../discord" }
+dotenvy = "0.15"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

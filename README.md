@@ -9,7 +9,7 @@
 ![Version](https://img.shields.io/badge/version-0.1.0--pre-7C3AED)
 ![Rust](https://img.shields.io/badge/Rust-edition%202021-000000?logo=rust&logoColor=white)
 ![serenity](https://img.shields.io/badge/serenity-0.12.5-5865F2)
-![Tests](https://img.shields.io/badge/tests-127%20passing-57F287)
+![Tests](https://img.shields.io/badge/tests-126%20passing-57F287)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 [Features](#-features) · [Installation](#-installation) · [Quick start](#-quick-start) · [Project structure](#-project-structure) · [Documentation](#-documentation)
@@ -128,6 +128,8 @@ More complete examples live in the repo:
 | Example | What it shows |
 | --- | --- |
 | [`discord/examples/full_bot.rs`](discord/examples/full_bot.rs) | A full-featured bot in one file |
+| [`discord/examples/clear_commands.rs`](discord/examples/clear_commands.rs) | Clearing stale slash commands without starting the gateway |
+| [`dcr/test/`](dcr/test/) | The comprehensive test bot exercising the whole framework |
 
 ## 🗂 Project structure
 
@@ -146,10 +148,12 @@ DiscordRust/
 │   │   ├── ui/              # Views, buttons, select menus, modals
 │   │   ├── voice.rs         # Voice & music (songbird)
 │   │   └── prelude.rs       # Everything a bot needs, one glob import away
-│   └── examples/            # full_bot
+│   └── examples/            # full_bot, clear_commands
 ├── discord_macros/          # Proc macros: #[command], #[slash],
 │                            # #[hybrid], #[cog], #[param], …
-└── USAGE.md                 # Practical user guide
+├── dcr/test/                # Demo / test bot (detached workspace)
+├── docs/                    # Design notes & documentation site sources
+└── USAGE.md                 # The full user guide
 ```
 
 ## 📖 Documentation

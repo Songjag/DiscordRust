@@ -6,7 +6,9 @@
 //! callback runs and release it when the callback finishes (including
 //! on error). With `wait = false` an invocation over the limit fails
 //! immediately with [`MaxConcurrencyError`]; with `wait = true` it
-//! queues until a slot frees.
+//! queues until a slot frees. When the last permit of a bucket is
+//! released and the bucket is full again, its semaphore is dropped
+//! from the table, mirroring discord.py deleting idle buckets.
 //!
 //! [`MaxConcurrencyError`]: crate::error::MaxConcurrencyError
 
@@ -65,6 +67,9 @@ pub struct MaxConcurrency {
     pub per: ConcurrencyScope,
     /// Queue instead of failing when the limit is reached.
     pub wait: bool,
+    /// Registration identity shared by both halves of a hybrid command,
+    /// so they draw from one limiter (set by the macros).
+    hybrid_key: Option<&'static str>,
 }
 
 impl MaxConcurrency {
@@ -76,6 +81,7 @@ impl MaxConcurrency {
             number,
             per: ConcurrencyScope::User,
             wait: false,
+            hybrid_key: None,
         }
     }
 
@@ -90,49 +96,156 @@ impl MaxConcurrency {
         self.wait = wait;
         self
     }
+
+    /// Macro support: identify both registrations of the same hybrid callback.
+    #[doc(hidden)]
+    pub fn with_hybrid_key(mut self, key: &'static str) -> Self {
+        self.hybrid_key = Some(key);
+        self
+    }
+}
+
+type SemaphoreTable = Mutex<HashMap<u64, Arc<Semaphore>>>;
+
+/// A held concurrency slot. Dropping the guard releases the slot; when
+/// it was the last outstanding permit of its bucket and the bucket is
+/// full again, the bucket's semaphore is removed from the limiter's
+/// table so idle buckets do not accumulate.
+#[derive(Debug)]
+pub(crate) struct ConcurrencyPermit {
+    /// Held purely for its Drop effect (releasing the semaphore slot);
+    /// the Drop impl below reads the table, key and limit, not this.
+    #[allow(dead_code)]
+    permit: OwnedSemaphorePermit,
+    table: Arc<SemaphoreTable>,
+    key: u64,
+    number: u32,
+}
+
+impl Drop for ConcurrencyPermit {
+    fn drop(&mut self) {
+        let mut map = self
+            .table
+            .lock()
+            .expect("concurrency semaphore map poisoned");
+        if let Some(semaphore) = map.get(&self.key) {
+            // Our own permit has not been released yet at this point,
+            // so a full bucket reads as `number - 1` available. A
+            // strong count of 2 means only the table and this guard's
+            // permit reference the semaphore: nobody else holds a
+            // permit or is between lookup and acquisition.
+            let last_holder = semaphore.available_permits() + 1 == self.number as usize;
+            if last_holder && Arc::strong_count(semaphore) == 2 {
+                map.remove(&self.key);
+            }
+        }
+    }
 }
 
 /// Per-command semaphore table, one semaphore per bucket key.
 ///
-/// Entries are created lazily and kept for the command's lifetime;
-/// the table grows with the number of distinct users/guilds/channels
-/// that invoke the command, like discord.py's semaphore cache.
+/// Entries are created lazily; an entry is removed when its last
+/// permit is released and the bucket is full again (see
+/// [`ConcurrencyPermit`]), so the table tracks only active buckets.
 #[derive(Clone, Default)]
 pub(crate) struct ConcurrencyLimiter {
-    semaphores: Arc<Mutex<HashMap<u64, Arc<Semaphore>>>>,
+    semaphores: Arc<SemaphoreTable>,
 }
 
 impl ConcurrencyLimiter {
+    fn semaphore_for(&self, spec: &MaxConcurrency, key: u64) -> Arc<Semaphore> {
+        let mut map = self
+            .semaphores
+            .lock()
+            .expect("concurrency semaphore map poisoned");
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Semaphore::new(spec.number as usize)))
+            .clone()
+    }
+
+    fn guard(&self, spec: &MaxConcurrency, key: u64, permit: OwnedSemaphorePermit) -> ConcurrencyPermit {
+        ConcurrencyPermit {
+            permit,
+            table: Arc::clone(&self.semaphores),
+            key,
+            number: spec.number,
+        }
+    }
+
+    /// Take a slot without waiting, whatever `spec.wait` says; fails
+    /// with [`MaxConcurrencyError`] when the bucket is full. Slash
+    /// dispatch uses this first so it can defer the interaction before
+    /// queueing (see [`ConcurrencyLimiter::acquire`]).
+    pub(crate) fn try_acquire(
+        &self,
+        spec: &MaxConcurrency,
+        author: UserId,
+        guild: Option<GuildId>,
+        channel: ChannelId,
+    ) -> Result<ConcurrencyPermit> {
+        let key = spec.per.key(author, guild, channel);
+        let semaphore = self.semaphore_for(spec, key);
+        let permit = semaphore.try_acquire_owned().map_err(|_| {
+            let error: Error = MaxConcurrencyError {
+                number: spec.number,
+                per: spec.per.name(),
+            }
+            .into();
+            error
+        })?;
+        Ok(self.guard(spec, key, permit))
+    }
+
+    /// Take a slot following `spec.wait`: queue until one frees, or
+    /// fail immediately when `wait` is false.
     pub(crate) async fn acquire(
         &self,
         spec: &MaxConcurrency,
         author: UserId,
         guild: Option<GuildId>,
         channel: ChannelId,
-    ) -> Result<OwnedSemaphorePermit> {
+    ) -> Result<ConcurrencyPermit> {
+        if !spec.wait {
+            return self.try_acquire(spec, author, guild, channel);
+        }
         let key = spec.per.key(author, guild, channel);
-        let semaphore = {
-            let mut map = self
-                .semaphores
-                .lock()
-                .expect("concurrency semaphore map poisoned");
-            map.entry(key)
-                .or_insert_with(|| Arc::new(Semaphore::new(spec.number as usize)))
-                .clone()
+        let semaphore = self.semaphore_for(spec, key);
+        let permit = semaphore
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::other("concurrency semaphore closed"))?;
+        Ok(self.guard(spec, key, permit))
+    }
+}
+
+/// Registration-time interning of limiters for hybrid commands,
+/// scoped to one Bot rather than process statics (mirrors
+/// `HybridCooldowns`): both halves of a hybrid command end up sharing
+/// one semaphore table, so the limit applies across prefix and slash
+/// invocations combined.
+#[derive(Default)]
+pub(crate) struct HybridLimiters(
+    Mutex<HashMap<&'static str, std::sync::Weak<SemaphoreTable>>>,
+);
+
+impl HybridLimiters {
+    pub(crate) fn share(
+        &self,
+        spec: &Option<MaxConcurrency>,
+        limiter: &mut ConcurrencyLimiter,
+    ) {
+        let Some(key) = spec.and_then(|spec| spec.hybrid_key) else {
+            return;
         };
-        if spec.wait {
-            semaphore
-                .acquire_owned()
-                .await
-                .map_err(|_| Error::other("concurrency semaphore closed"))
+        let mut pool = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pool.retain(|_, value| value.strong_count() != 0);
+        if let Some(shared) = pool.get(key).and_then(std::sync::Weak::upgrade) {
+            limiter.semaphores = shared;
         } else {
-            semaphore.try_acquire_owned().map_err(|_| {
-                MaxConcurrencyError {
-                    number: spec.number,
-                    per: spec.per.name(),
-                }
-                .into()
-            })
+            pool.insert(key, Arc::downgrade(&limiter.semaphores));
         }
     }
 }
@@ -180,6 +293,35 @@ mod tests {
         assert!(!waiting.is_finished());
         drop(permit);
         assert!(waiting.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn idle_buckets_are_removed_from_the_table() {
+        let limiter = ConcurrencyLimiter::default();
+        let spec = MaxConcurrency::new(1);
+        let (author, guild, channel) = ids();
+        {
+            let _permit = limiter.acquire(&spec, author, guild, channel).await.unwrap();
+            assert_eq!(limiter.semaphores.lock().unwrap().len(), 1);
+        }
+        // Last permit dropped with the bucket full again: entry removed.
+        assert_eq!(limiter.semaphores.lock().unwrap().len(), 0);
+        // The bucket can be recreated and used again afterwards.
+        assert!(limiter.acquire(&spec, author, guild, channel).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn hybrid_halves_share_one_limiter() {
+        let pool = HybridLimiters::default();
+        let spec = MaxConcurrency::new(1).with_hybrid_key("test::hybrid");
+        let mut prefix_limiter = ConcurrencyLimiter::default();
+        let mut slash_limiter = ConcurrencyLimiter::default();
+        pool.share(&Some(spec), &mut prefix_limiter);
+        pool.share(&Some(spec), &mut slash_limiter);
+        let (author, guild, channel) = ids();
+        let _permit = prefix_limiter.acquire(&spec, author, guild, channel).await.unwrap();
+        // The other half sees the same bucket and fails fast.
+        assert!(slash_limiter.acquire(&spec, author, guild, channel).await.is_err());
     }
 
     #[tokio::test]

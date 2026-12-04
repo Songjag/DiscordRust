@@ -1,10 +1,8 @@
-# DiscordRust — User Guide
+# DiscordRust — Hướng dẫn sử dụng
 
-This guide describes the currently implemented API. Examples are based on
-`discord/examples/full_bot.rs`; they have not necessarily been verified live
-against Discord.
+Tài liệu này mô tả **mã hiện có**, không coi các API dự kiến trong thiết kế là tính năng đã hoàn thành. Ví dụ biên dịch và bài kiểm tra đăng ký không cần token nằm ở `discord/examples/full_bot.rs`. Chưa kiểm chứng live với Discord.
 
-## 1. Initialize a bot
+## 1. Khởi tạo, prefix, help và guild sync
 
 ```rust
 use discord::prelude::*;
@@ -21,128 +19,584 @@ async fn main() -> Result<()> {
         .prefixes(["!", "?"])
         .mention_prefix(true);
     bot.add_command(ping()).await?;
-    bot.run(std::env::var("DISCORD_TOKEN")?).await
+    // Trong môi trường dev, thay bằng ID server của bạn:
+    // bot = bot.guild_sync(GuildId::new(id));
+    bot.run(env("DISCORD_TOKEN")?).await
 }
 ```
 
-The command macro generates a constructor: `ping()` returns a `Command`; it
-does not register itself. Prefix commands require the privileged
-`MESSAGE_CONTENT` intent. Enable it in the Discord Developer Portal as well as
-in the bot's intents.
+Macro sinh **constructor**: `ping()` trả về một `Command`; không tự đăng ký. `#[setup]` giữ nguyên một hàm async thông thường: vẫn phải gọi hàm setup đó trước `run`.
 
-If no command or group named `help` is registered, `run(token)` installs the
-default prefix help command. Slash commands sync globally unless a guild sync
-target is configured. For a development guild, configure `guild_sync(id)`.
+- `!ping`, `?ping` và mention bot đều được nhận diện khi bật như trên. Prefix dài hơn được ưu tiên nếu chồng nhau.
+- `run(token)` tự cài `help` nếu bạn chưa đăng ký lệnh/nhóm tên `help`. Help liệt kê lệnh prefix và lệnh con, bỏ lệnh ẩn hoặc bị vô hiệu hóa; không liệt kê slash-only.
+- Có thể gọi `bot.add_default_help().await?` trước để cài sớm hoặc đăng ký help riêng.
+- `guild_sync(id)` đồng bộ slash global vào server dev; nếu không cấu hình thì đồng bộ global.
+- Sync/xoá bằng tay qua `CommandTree`: `tree.sync_all(&http, guild_sync).await?` chạy lại đúng kế hoạch sync của bot (trả về các cặp `(scope, số lệnh)` đã ghi) — dùng cho công cụ bảo trì hoặc lệnh admin. Xoá lệnh là thao tác tường minh, framework không tự gọi: `CommandTree::clear_commands(&http, CommandScope::Global).await?`, `CommandScope::Guild(id)`, hoặc `CommandTree::clear_all(&http, guild_sync).await?` (xoá global + guild đích sync; các guild bot chỉ tham gia KHÔNG bị đụng vào). Có sẵn example: `DISCORD_TOKEN=... cargo run --example clear_commands -- global|guild <id>|all` — không cần mở gateway, hợp để dọn đăng ký cũ bị stale.
+- Builder cũ vẫn có thể dùng `.token(...).prefix(...).build().await?`, sau đó `bot.start().await`. Không gọi `bot.run()` thiếu token.
+- Prefix cần `MESSAGE_CONTENT`; bật privileged intent tương ứng trong Developer Portal. Event thành viên cần `GUILD_MEMBERS`. Slash không cần thêm member intent chỉ để được gọi.
 
-## 2. Prefix commands and argument conversion
+## 2. Prefix command và converter
 
 ```rust
-#[command(aliases = ["sum", "+"])]
+#[command(aliases = ["sum", "+"], error = argument_error)]
 async fn add(ctx: Context, a: i64, b: i64) -> Result<()> {
-    let sum = a.checked_add(b)
-        .ok_or_else(|| Error::other("Sum is too large"))?;
+    let sum = a.checked_add(b).ok_or_else(|| Error::other("Tổng quá lớn"))?;
     ctx.reply(format!("{sum}")).await?;
     Ok(())
 }
+
+async fn argument_error(ctx: Context, error: Error) -> Result<()> {
+    match error {
+        Error::Conversion(_) => ctx.respond("Cách dùng: !add <a> <b>").await,
+        other => Err(other),
+    }
+}
 ```
 
-Register it with `bot.add_command(add()).await?`. Common converters include
-strings, numbers, booleans, IDs and mentions, members, channels, roles, colors,
-durations, custom emoji, and messages. `Option<T>` is `None` only when the
-argument is absent; invalid supplied values produce conversion errors.
+Đăng ký bằng `bot.add_command(add()).await?`. Doc comment đầu tiên làm mô tả mặc định. Có thể đặt `name`, `alias`/`aliases`, `description`, `hidden`, `check`, `cooldown`, `error` trên macro.
 
-- `#[rest] text: String` captures the remaining input and must be last.
-- `Vec<T>` greedily converts tokens until the first invalid one.
-- `#[derive(Flags)]` supports named command flags.
-- `#[derive(Choices)]` converts a unit enum for prefix commands.
-- `#[param(choices = [...])]` configures static choices for slash parameters.
+Các converter hiện có:
 
-Entity-by-name conversion can be ambiguous. Prefer IDs or mentions for exact
-identification. Member lookup may use REST and requires suitable intents and
-permissions; entity converters are not supported in DMs.
+| Type | Đầu vào |
+|---|---|
+| `String` | Một token; chuỗi có dấu nháy được giữ thành một token |
+| `i64`, `u64`, `i32`, `u32`, `f64`, `f32`, `usize` | Giá trị số |
+| `bool` | `true/false`, `yes/no`, `1/0`, `on/off` |
+| `UserId`, `ChannelId`, `RoleId` | ID hoặc mention phù hợp |
+| `Member` | User ID/mention hoặc tên hiển thị chính xác trong guild |
+| `Channel`, `Role` | ID/mention hoặc tên kênh/role chính xác trong guild |
+| `Color` | `#RRGGBB`, `0xRRGGBB` (đúng 6 chữ số hex), hoặc số nguyên thập phân 0..16777215 |
+| `Duration` | `10s`, `5m`, `2h`, `1d`, tổ hợp `1h30m`; số không đơn vị là giây |
+| `Emoji` | Custom emoji `<:name:id>`, `<a:name:id>` hoặc ID; fetch entity thật trong guild hiện tại |
+| `Message` | ID trong kênh hiện tại hoặc HTTPS Discord message link cùng guild/context |
 
-## 3. Slash and hybrid commands
+**Sửa hành vi `Option<T>`:** chỉ thiếu token mới trả `None`. Nếu người dùng đã nhập token nhưng converter không đọc được, lỗi đi qua handler lệnh → cog → global/mặc định. Prefix macro chuyển đổi trước before-invoke/cooldown; lỗi cú pháp không gọi callback hay tiêu lượt cooldown. Ví dụ `!display Plain` dùng số lần mặc định, còn `!display Plain abc` báo lỗi.
+
+- `#[rest] text: String` (hoặc `Option<String>`) phải là tham số cuối. Nó bỏ khoảng trắng phân cách trước phần đuôi, giữ nguyên dấu nháy, khoảng trắng bên trong và ở cuối. `Option<String>` là `None` nếu đuôi trống. `ctx.args()` trả chuỗi đối số gốc sau tên lệnh và khoảng trắng phân cách.
+- `Vec<T>` là Greedy: lấy các token chuyển đổi được, dừng trước token lỗi đầu tiên, không bắt buộc có phần tử. Đặt cuối hoặc ngay trước `#[rest]` cuối; `#[rest]` nhận từ token lỗi trở đi, giữ nguyên văn. Nếu không có `#[rest]`, phần chưa đọc bị bỏ qua như đối số dư của prefix. Ví dụ `!number-list 2 3 ghi  chú` cho `[2, 3]` và `ghi  chú`.
+- `#[derive(Flags)]` trên struct có field đặt tên; khai báo `#[flags] flags: LineFlags` ở cuối lệnh prefix-only. Field `max_count` nhận flag `--max-count`; hỗ trợ `--text "xin chào"`, `--text="xin chào"`. `bool` mặc định `false`, `--loud` bật, `--loud=false` (hoặc `--loud false`) tắt. `Option<T>` mặc định `None`; các field khác bắt buộc. Thiếu/sai giá trị, cờ không biết hoặc cờ lặp là lỗi. Demo: `!format-line 2 --text="xin chào" --loud`.
+- `#[derive(Choices)]` biến enum chỉ có unit variants thành converter prefix. Tên variant phân biệt hoa/thường; `#[choice(rename = "upper")]` thay tên chấp nhận. Demo: `!display Plain` hoặc `!display upper 2`. Derive này không sinh metadata/converter slash; dùng `#[param(choices = ...)]` cho lựa chọn slash tĩnh.
+
+Entity converter ưu tiên ID/mention rồi mới tên (case-sensitive); input số 0/overflow hoặc mention sai bị từ chối. Member so tên hiển thị hiệu lực: nick → global name → username. Cache có một match thì dùng ngay; nhiều match báo lỗi ambiguous (không chọn tùy ý); cache không có match thì fallback REST. Member fallback duyệt toàn bộ trang 1000 thành viên, có thể tốn request và cần privileged Server Members Intent/quyền API tương ứng; Channel/Role fetch danh sách guild. Cache không hoàn chỉnh có thể chưa thấy trùng tên ở REST: dùng ID/mention khi cần định danh chắc chắn. DM không hỗ trợ Member/Channel/Role/Emoji entity converter. Không giữ cache guard qua await.
+
+Duration dùng số nguyên không âm, cộng/nhân checked (overflow trả ConversionError, không panic), không có fraction/dấu âm/khoảng trắng giữa các đoạn. Alias cũ `sec/secs/seconds`, `min/mins/minutes`, `hour/hours`, `day/days` được giữ, không phân biệt hoa/thường; trim đầu/cuối, `0` hợp lệ. Emoji chỉ custom emoji thuộc guild hiện tại (cache rồi REST), không tự dựng entity từ tên trong mention, không hỗ trợ Unicode emoji.
+
+Message link nhận host chính xác `discord.com`, `discordapp.com`, `canary.discord.com`, `ptb.discord.com` và path `/channels/{guild}/{channel}/{message}` qua HTTPS; không port/userinfo/query/fragment/extra path. Guild phải khớp context (`@me` chỉ ở DM). Tra message trong kênh hiện tại trước; nếu thất bại, link cho phép tra kênh đích sau khi kiểm tra guild/context của kênh. ID đơn không tìm toàn guild. REST lỗi được trả qua Error chung; không đảm bảo có quyền đọc entity.
+
+Demo full_bot: `!tools convert-values #FF0000 1h30m <:wave:ID> MESSAGE_ID` và `!tools entities "Display Name" general Moderators`; thay ID bằng entity thật. Hai command chỉ prefix, không tăng application command count của dcr/test.
+
+**Giới hạn còn lại:** chưa có User entity converter theo tên. Với type riêng, implement `discord::ext::commands::Converter`; không có blanket implementation cho mọi `FromStr`.
+
+## 3. Slash và hybrid
 
 ```rust
-#[slash(description = "Show bot status")]
+#[slash(description = "Xem trạng thái", cooldown = "1/5, per = user", error = slash_error)]
 async fn status(ctx: Context) -> Result<()> {
-    ctx.respond("Bot is online.").await
+    ctx.respond("Bot đang hoạt động.").await
+}
+
+async fn slash_error(ctx: Context, error: Error) -> Result<()> {
+    match error {
+        Error::Cooldown(cd) => ctx.respond(format!(
+            "Chờ {:.1} giây", cd.retry_after.as_secs_f64()
+        )).await,
+        other => Err(other),
+    }
 }
 
 #[hybrid(cooldown = "1/day, per = user")]
 async fn daily(ctx: Context) -> Result<()> {
-    ctx.send("Daily reward").await?;
+    ctx.send("100 xu mẫu").await?;
+    Ok(())
+}
+
+// Trong setup:
+// bot.add_slash(status())?;
+// bot.add_command(daily()).await?;
+// bot.add_slash(daily_slash())?;
+```
+
+`#[slash]` sinh `status() -> SlashCommand`. `#[hybrid]` sinh cả `daily()` (prefix) và `daily_slash()` (slash), cùng logic và **chung một cooldown** sau khi đăng ký qua Bot (`add_command`/`add_slash` hoặc group/cog). Phải đăng ký cả hai. Gọi `!daily` sẽ tiêu lượt của `/daily` với cùng bucket key; user khác vẫn độc lập với per-user. Pool thuộc từng Bot, không chia sẻ toàn process. Constructor chưa đăng ký và escape hatch đăng ký trực tiếp vào `app_commands_mut()` không được tự liên kết; dùng API add của Bot để bảo đảm chia sẻ.
+
+Một `Context` dùng cho lệnh, button, select và modal: `send`/`reply` gửi bình thường; `respond` và `send_ephemeral` trả riêng trong interaction, gửi bình thường trong prefix. `defer()` trì hoãn interaction rồi các lần gửi sau là followup. Initial response được chia sẻ/tuần tự hóa giữa các bản clone Context.
+
+### Tham số slash có kiểu
+
+```rust
+#[slash(description = "Lặp lại tin nhắn")]
+async fn echo(
+    ctx: Context,
+    #[param(describe = "Nội dung cần lặp lại", rename = "message")] text: String,
+    #[param(describe = "Số lần lặp lại (mặc định 1)", min = 1, max = 5)] times: Option<i64>,
+) -> Result<()> {
+    ctx.send(vec![text; times.unwrap_or(1) as usize].join("\n")).await?;
+    Ok(())
+}
+// bot.add_slash(echo())?;
+// Discord: /echo message:hello times:3
+```
+
+| Kiểu Rust | Option Discord |
+|---|---|
+| `String` | String |
+| `i64` | Integer |
+| `f64` | Number |
+| `bool` | Boolean |
+| `User`, `Member` | User |
+| `Channel`, `PartialChannel` | Channel |
+| `Role` | Role |
+| `Attachment` | Attachment |
+
+- `Option<T>` không bắt buộc; thiếu thì `None`, **sai kiểu không bị nuốt thành `None`**. Các kiểu khác bắt buộc. Callback nhận đúng thứ tự chữ ký; sync xếp option bắt buộc trước option tùy chọn theo yêu cầu Discord.
+- `#[param(describe = "...", rename = "...", min = ..., max = ...)]` đặt ngay trên tham số. `rename` đổi tên option trên Discord, không đổi biến Rust. Không khai báo description thì framework sinh mô tả mặc định. Metadata có trong `SlashCommand::options`, dùng chung cho guild/global sync của Bot lẫn `CommandTree`.
+- `min`/`max` là khoảng đóng: Integer/Number giới hạn giá trị, String giới hạn số ký tự Unicode (không phải số byte). String dùng số nguyên `0..=6000` (`max >= 1`); Integer dùng giới hạn nguyên trong khoảng ±2^53, Number dùng số hữu hạn trong khoảng ±2^53. Macro báo lỗi kiểu không hỗ trợ, metadata sai hoặc tên trùng thay vì bỏ tham số.
+- `Attachment` (kể cả `Option<Attachment>`) lấy trực tiếp từ `interaction.data.resolved.attachments`, không REST: callback đọc `id`, `filename`, `url`, `size`, `content_type: Option<String>`. Thiếu option tùy chọn trả `None`; có ID nhưng không có resolved entry là lỗi, không phải `None`.
+- `User`, `Member`, `Role`, `PartialChannel` chỉ đọc `interaction.data.resolved`, không gọi REST. `Member` ghép user được chọn và guild hiện tại vào partial member. `PartialChannel` (import từ `discord::model`) giữ đúng dữ liệu kênh Discord gửi.
+- **Giới hạn `Channel`:** kiểu có sẵn là enum chứa full channel, còn Discord chỉ gửi partial channel. Framework kiểm tra ID trong `resolved`, bổ sung từ guild cache (không REST), và trả lỗi rõ nếu cache không có; không bịa các trường full channel. Dùng `PartialChannel` nếu muốn không phụ thuộc cache. Giữ nguyên API `Channel` cũ.
+- Payload thiếu/sai kiểu, entity không resolve được, option lạ/trùng hoặc ngoài min/max đi qua error handler theo lệnh → cog → global/mặc định. Dispatcher kiểm tra payload sau checks, trước before-invoke/cooldown; `SlashCommand::invoke` cũng prevalidate trước cooldown. Handler hợp lệ vẫn giữ hooks/cooldown cũ.
+- Cùng hỗ trợ metadata/extraction trong slash độc lập, nhánh slash của hybrid và method cog. Nhánh prefix hybrid vẫn dùng converter prefix hiện tại (vì thế chỉ dùng các kiểu có converter prefix ở nhánh đó). Từ Phần 12 mục 15, hai nhánh đã đăng ký qua Bot dùng chung bucket cooldown.
+- Choices tĩnh: `#[param(choices = ["a", "b"])]` cho `String`, hoặc `#[param(choices = [("Nhãn", "value")])]`, `[("Hai", 2i64)]`, `[("Một phần tư", 0.25f64)]` cho `String`/`i64`/`f64`. Chỉ literal (không hằng/biểu thức), đúng kiểu tham số, 1..=25 entries; nhãn và chuỗi giá trị dài 1..=100 ký tự. Số thực phải hữu hạn trong ±2^53. Với `f64`, viết `2.0`, không viết `2`. Không trộn choices và autocomplete trên cùng tham số, kể cả khi hai attribute đặt ngược thứ tự. Sai metadata báo lỗi macro; sync gửi choices đúng kiểu, dispatcher cũng từ chối giá trị ngoài danh sách.
+- **Giới hạn có chủ đích:** choices tĩnh Integer chỉ nhận `i32::MIN..=i32::MAX` vì Serenity 0.12 nhận `i32` trong `CreateCommandOption::add_int_choice`. Macro từ chối ngoài khoảng, không ép/truncate `i64`. Tham số `i64`, min/max và autocomplete Integer vẫn giữ khoảng Discord ±2^53. API metadata thủ công có `string_choice`, `int_choice(i32)`, `number_choice`; như builder hiện tại, người dùng phải tự giữ đúng kiểu/giới hạn và không kết hợp autocomplete.
+- Xem mục 4 cho slash group và mục 11 cho context menu và autocomplete. `#[derive(Choices)]` dành cho prefix, không nhầm với choices tĩnh ở trên. Demo `/echo` trong `full_bot.rs` dùng cả Attachment, choices và autocomplete f64 trên cùng lệnh; `/echo` của `dcr/test` thêm `file: Option<Attachment>`, giữ 10 application command và 9 prefix command. Đã kiểm chứng compile/unit/payload, chưa test Discord live.
+
+## 4. Nhóm lệnh
+
+Prefix group đang hoạt động qua API đăng ký rõ ràng:
+
+```rust
+use discord::ext::commands::CommandGroup;
+
+#[command]
+async fn ids(ctx: Context, user: UserId) -> Result<()> {
+    ctx.send(format!("User {user}")).await?;
+    Ok(())
+}
+
+// let mut tools = CommandGroup::new("tools");
+// tools.add_command(ids());
+// bot.add_group(tools).await?;
+// Người dùng: !tools ids @user
+```
+
+### Slash group (Phần 11, mục 2)
+
+```rust
+use discord::app_commands::SlashCommandGroup;
+
+#[slash(name = "ping", description = "Trả lời từ group")]
+async fn demo_ping(ctx: Context) -> Result<()> {
+    ctx.send("Pong từ group!").await?;
+    Ok(())
+}
+
+// Trong setup:
+// let mut demo = SlashCommandGroup::new("demo", "Các lệnh demo");
+// demo.add_command(demo_ping())?;
+// bot.add_slash_group(demo)?;
+// Discord: /demo ping
+```
+
+- Một group là một application command, chứa 1..=25 child `#[slash]` dạng SubCommand. Child dùng được toàn bộ typed arguments và `#[param(...)]` ở mục 3. Không cần đăng ký child riêng qua `bot.add_slash`; không dùng `#[group]` hoặc chồng nhiều macro để tạo slash group.
+- Payload được route group → child, bỏ đúng một lớp SubCommand, giữ nguyên resolved entity data và tên invocation đầy đủ (`demo ping`). Child chạy chính đường invoke slash hiện tại: global/cog/command checks → prevalidate → before hooks → cooldown → callback → after hooks, cùng command/cog/global error handlers. Thiếu child, nhiều node, sai loại node, child không tồn tại hoặc nested group không được hỗ trợ đều báo lỗi; không bỏ qua payload thừa.
+- `group.add_command(child)?` báo lỗi child trùng tên thay vì thay thế âm thầm; Bot/CommandTree báo `RegistrationError::DuplicateCommand` nếu group và standalone command dùng chung tên trong một scope. Group rỗng hoặc child cố ghi đè guild scope của group cũng bị từ chối.
+- `SlashCommandGroup::new(...).guild_id(guild_id)` tạo group riêng cho guild; scope do parent quyết định. `CommandTree::sync(http, Some(guild))` sync những registration riêng của guild, còn `None` sync global (đều bao gồm groups). `Bot::guild_sync(guild)` chuyển bộ global sang dev guild, **gộp** với group/command riêng của guild rồi gọi `set_commands` đúng một lần cho scope đó; không xóa `/echo` hoặc demo global khi sync group riêng. Tên global và guild trùng trong dev projection báo lỗi trước mọi HTTP request; ngoài projection, guild registration được ưu tiên như một top-level command hoàn chỉnh.
+- `.cooldown(cooldown)` trên group là **bucket fallback dùng chung** cho child chưa có cooldown riêng. Child có cooldown thì dùng bucket riêng của child, không trừ thêm bucket group. Check/prevalidation/before hook lỗi không tiêu cooldown; không reset/refund bucket. Group cooldown trước đây chỉ có field chưa chạy; đây là ngữ nghĩa được triển khai rõ ràng ở mục 2.
+- Hiện hỗ trợ group một cấp (parent → SubCommand), chưa có SubCommandGroup lồng thêm. Group chạy trong bot và được kiểm chứng offline; chưa tuyên bố đã thử Discord live.
+
+## 5. Checks, cooldown và hooks
+
+```rust
+use discord::ext::commands::checks::prelude as checks;
+
+#[command(check = checks::guild_only(), cooldown = "1/5, per = user")]
+async fn limited(ctx: Context) -> Result<()> {
+    ctx.send("OK").await?;
+    Ok(())
+}
+
+async fn bot_check(ctx: Context) -> Result<()> {
+    if ctx.author().bot { return Err(Error::other("Không nhận lệnh từ bot")); }
+    Ok(())
+}
+async fn before(ctx: Context) -> Result<()> {
+    eprintln!("Bắt đầu {}", ctx.command_name());
+    Ok(())
+}
+async fn after(ctx: Context, result: Result<()>) -> Result<()> {
+    eprintln!("Xong {}: {}", ctx.command_name(), result.is_ok());
+    Ok(())
+}
+// let bot = Bot::new("!").bot_check(bot_check)
+//     .before_invoke(before).after_invoke(after);
+```
+
+- Global check: `.bot_check(async_fn)` có chữ ký `Context -> Result<()>`. `.add_check(BoxedCheck)` vẫn được giữ.
+- Built-in prefix checks: `owner_only()`, `guild_only()`, `dm_only()`, `has_permission(Permissions::...)`. Import `checks::prelude`, không phải `checks::checks`.
+- `check = checks::guild_only()` dùng boxed prefix check; macro tự bọc thành `AppCheck` cho slash và nhánh slash của hybrid, nên cùng check áp dụng cho cả hai nhánh.
+- Với boxed `AppCheck` có sẵn từ `app_commands::checks::prelude`, dùng `app_check = app_checks::guild_only()` trên slash/hybrid; thuộc tính này chỉ áp dụng nhánh slash.
+- Check tùy chỉnh trên thuộc tính dạng tên hàm (`check = predicate`) nhận `&Context` và trả `bool`; khác `.bot_check(...)` ở trên. Biểu thức gọi (`check = checks::guild_only()`) trả boxed check.
+- Chưa có các helper `has_role`, `has_any_role`, `bot_has_permission`, `is_nsfw`, `any_of` trong code hiện tại.
+- Cooldown dùng chung cơ chế cho prefix/slash/hybrid, bucket `user` (mặc định), `channel`, `guild`, `global`. Ví dụ được kiểm chứng: `"1/5, per = user"`, `"1/day, per = user"`.
+- Thứ tự dispatcher: global checks → cog check → command checks → global before → cog before → cooldown → callback → cog after → global after.
+- Check hoặc before hook thất bại không tiêu cooldown. Cooldown được kiểm tra/tiêu ngay trước callback; lỗi trong callback không hoàn lượt. After hooks chỉ chạy khi callback đã được gọi, kể cả callback trả lỗi; hiện kết quả lỗi của after hook không thay thế kết quả callback.
+
+## 6. Cog có state, hook và listener
+
+```rust
+use discord::gateway::EventContext;
+use discord::model::GuildChannel;
+
+#[derive(Default)]
+struct Utility;
+
+#[cog]
+impl Utility {
+    #[command]
+    async fn hello(&self, ctx: Context) -> Result<()> {
+        ctx.send("Hello từ cog").await?;
+        Ok(())
+    }
+
+    async fn cog_check(&self, ctx: &Context) -> Result<()> {
+        if ctx.guild_id().is_none() { return Err(Error::other("Chỉ trong server")); }
+        Ok(())
+    }
+    async fn cog_before_invoke(&self, _ctx: &Context) -> Result<()> { Ok(()) }
+    async fn cog_after_invoke(&self, _ctx: &Context, _result: Result<()>) -> Result<()> { Ok(()) }
+    async fn cog_error(&self, _ctx: &Context, error: Error) -> Result<()> { Err(error) }
+
+    #[listener]
+    async fn on_thread_create(&self, _ctx: EventContext, thread: GuildChannel) {
+        eprintln!("Thread {}", thread.id);
+    }
+}
+// bot.add_cog(Utility).await?;
+```
+
+`bot.remove_cog("Utility").await?` calls the cog's optional
+`async fn on_unload(&self)` before removing its commands (including aliases),
+listeners, and application commands. `on_unload` can return `Result<()>`;
+if it fails, the cog stays registered. Call removal before `run`; the next
+application-command sync reflects the new registry. Duplicate cog names
+return an error. Use `app_commands_mut().add_group_command(...)` to register
+a cog-owned slash child under an existing group without claiming the group.
+
+
+Không cần `Clone` trên cog có `AtomicUsize`: macro giữ state bằng `Arc<Self>`. Cog hooks gắn vào cả prefix, slash và hai nhánh hybrid. Listener được đăng ký riêng, không thay listener khác. `remove_cog` hiện chưa thực hiện đầy đủ việc tháo tất cả lệnh/listener đã đăng ký; không xem là hot-reload extension.
+
+## 7. Error handler
+
+Ưu tiên: per-command `error = handler` → `cog_error` → `.on_error(handler)` → thông báo mặc định. Handler trả `Ok(())` nghĩa là đã xử lý; trả lỗi để thử cấp tiếp theo. Handler toàn cục nhận `(Context, Error)`; cog handler nhận `&self` rồi Context/Error theo chữ ký được macro hỗ trợ. `Error::Cooldown` chứa `retry_after`; không có variant `CommandError::Cooldown` riêng trong enum hiện tại.
+
+```rust
+async fn error_handler(ctx: Context, error: Error) -> Result<()> {
+    match error {
+        Error::Check(_) => ctx.respond("Bạn không dùng được lệnh này.").await,
+        other => Err(other),
+    }
+}
+// let bot = Bot::new("!").on_error(error_handler);
+```
+
+Không có cơ chế tự đăng ký error/before/after hook chỉ vì đặt attribute lên hàm. Dùng các method trên Bot; `#[on_error]` hiện là marker giữ hàm.
+
+## 8. Events
+
+Gateway event dùng `discord::gateway::EventContext`, **không phải command `Context`**. `EventContext` hiện là alias cho context gateway Serenity. Các payload/ID được re-export trong `discord::model`. Trong event, gửi qua `message.channel_id.say(&ctx.http, "...").await`; không dùng `ctx.send()` của command Context.
+
+```rust
+use discord::gateway::EventContext;
+use discord::model::{GuildMemberUpdateEvent, Ready};
+
+#[event]
+async fn on_ready(_ctx: EventContext, ready: Ready) {
+    println!("Đăng nhập: {}", ready.user.name);
+}
+#[event]
+async fn on_member_update(
+    _ctx: EventContext, _old: Option<Member>, _new: Option<Member>,
+    event: GuildMemberUpdateEvent,
+) {
+    println!("Cập nhật {}", event.user.id);
+}
+// let mut bot = Bot::new("!").event_handler(on_ready());
+// bot.add_listener(on_member_update());
+```
+
+`.event_handler(...)` đặt handler chính; `.add_listener(...)` thêm handler mà không thay handler đã đăng ký. Có thể dùng cùng các tên sau trong `#[event]` và `#[listener]` trong cog. Bảng ghi các payload sau `EventContext` (và sau `&self` với cog):
+
+| Event | Payload đầy đủ |
+|---|---|
+| `on_ready` | `Ready` |
+| `on_message` | `Message` |
+| `on_message_edit` | `Option<Message>, Option<Message>, MessageUpdateEvent` |
+| `on_message_delete` | `ChannelId, MessageId, Option<GuildId>` |
+| `on_reaction_add`, `on_reaction_remove` | `Reaction` |
+| `on_guild_join` | `Guild, Option<bool>` |
+| `on_guild_remove` | `UnavailableGuild, Option<Guild>` |
+| `on_member_join` | `Member` |
+| `on_member_remove` | `GuildId, User, Option<Member>` |
+| `on_member_update` | `Option<Member>, Option<Member>, GuildMemberUpdateEvent` |
+| `on_thread_create` | `GuildChannel` |
+| `on_thread_delete` | `PartialGuildChannel, Option<GuildChannel>` |
+| `on_guild_role_create` | `Role` |
+| `on_guild_role_delete` | `GuildId, RoleId, Option<Role>` |
+| `on_invite_create` | `InviteCreateEvent` |
+| `on_invite_delete` | `InviteDeleteEvent` |
+
+Một số dạng rút gọn có sẵn; `full_bot.rs` là ví dụ biên dịch. Payload tùy chọn phụ thuộc cache. Member-update dạng `(old: Member, new: Member)` chỉ gọi khi đủ dữ liệu cache. Serenity có thể phát thread-create khi bot vừa biết/join thread, không hoàn toàn đồng nhất sự kiện Python; các payload xóa thiếu cache vẫn giữ ID thay vì dựng giả object đã mất.
+
+## 9. View, button, select và persistent view
+
+```rust
+struct Confirm { value: Option<bool> }
+
+#[view(timeout = 60)]
+impl Confirm {
+    #[button(label = "Có", style = success)]
+    async fn yes(&mut self, ctx: Context) -> Result<()> {
+        self.value = Some(true);
+        ctx.respond("Đã chọn Có").await?;
+        ctx.stop_view();
+        Ok(())
+    }
+}
+
+#[command]
+async fn ask(ctx: Context) -> Result<()> {
+    let handle = ctx.send_view("Bạn đồng ý?", Confirm { value: None }).await?;
+    handle.wait().await;
+    let value = handle.lock().await.value;
+    ctx.send(format!("Kết quả: {value:?}")).await?;
     Ok(())
 }
 ```
 
-Register slash commands with `bot.add_slash(status())?`. A hybrid macro
-generates a prefix command and a slash command; register both with the Bot's
-`add_command` and `add_slash` APIs to share cooldown state. Typed slash
-parameters support common scalar and resolved Discord entity types. Optional
-parameters use `Option<T>`; wrong-typed or unresolved values are errors.
+View đi **theo value**, không `&mut view`. `ViewHandle` có `wait()`, `lock()`, `stop()`, `is_stopped()`. Timeout gỡ components và gọi `on_timeout` nếu có. `ctx.stop_view()` dừng view hiện tại; `ctx.defer_update()` acknowledge component. `ctx.edit(content, self).await?` trong view callback cập nhật tin nhắn nguồn và components.
 
-Use `#[param(describe = "...", rename = "...", min = ..., max = ...)]` for
-option metadata, and `#[autocomplete = provider]` for dynamic suggestions.
-Autocomplete providers should return quickly enough for Discord's response
-deadline and should check permissions themselves if suggestions contain
-restricted data.
+Persistent view:
 
-## 4. Groups, checks, cooldowns, hooks, and cogs
+```rust
+#[derive(Default)]
+struct HelpPanel;
+#[view(persistent)]
+impl HelpPanel {
+    #[select(placeholder = "Chọn", options = [("Voice", "voice"), ("Help", "help")])]
+    async fn topic(&mut self, ctx: Context, values: Vec<String>) -> Result<()> {
+        ctx.respond(format!("Chọn: {values:?}")).await
+    }
+}
+// bot.add_persistent_view::<HelpPanel>().await; // mỗi lần startup
+// ctx.send_view("Hướng dẫn", HelpPanel).await?;
+```
 
-Prefix groups are registered explicitly with `CommandGroup`; slash groups use
-`SlashCommandGroup` and contain slash subcommands. The current slash group
-implementation supports one group level.
+Persistent IDs ổn định cho phép khôi phục dispatcher sau restart; **không** lưu state Rust tùy ý xuống đĩa. Cần `Default`; mỗi message có instance riêng. Không đổi tên view/method đã gửi nếu vẫn muốn nhận ID cũ.
 
-Built-in prefix checks include `owner_only()`, `guild_only()`, `dm_only()`,
-and `has_permission(...)`. Cooldowns support user, channel, guild, and global
-buckets. Checks and before hooks run before a cooldown is consumed; a callback
-error does not refund a consumed use.
+## 10. Modal
 
-Bot-level hooks can be installed with `bot_check`, `before_invoke`,
-`after_invoke`, and `on_error`. Cogs can group commands, checks, hooks, and
-listeners around shared state. Register a cog with `bot.add_cog(...)`.
+```rust
+#[modal(title = "Góp ý")]
+struct Feedback {
+    #[input(label = "Nội dung", style = paragraph, max = 1000, required)]
+    body: String,
+}
+#[modal]
+impl Feedback {
+    async fn on_submit(self, ctx: Context) -> Result<()> {
+        ctx.respond(format!("Đã nhận: {}", self.body)).await
+    }
+}
+#[slash]
+async fn feedback(ctx: Context) -> Result<()> {
+    ctx.open_modal::<Feedback>().await
+}
+// bot.add_slash(feedback())?;
+```
 
-## 5. Events and interactions
+Mở modal từ slash hoặc component chưa trả initial response; không mở trực tiếp từ prefix, modal-submit, hoặc sau `defer`/response. `open_modal` trả về sau khi mở; framework xử lý submit riêng, giới hạn đúng người mở và dọn registration khi hết hạn. Không có `send_modal`/`#[modal_handler]` trong API này.
 
-Gateway event handlers receive `EventContext`, not the command `Context`.
-Register the main handler with `event_handler(...)` and additional handlers
-with `add_listener(...)`. The framework forwards typed events and also offers
-a raw-event hook.
+## 11. Context menu và autocomplete
 
-Views provide buttons and select menus; modals are opened from a slash command
-or an eligible component interaction. Persistent views need to be registered
-on every startup and persist their component identifiers, not arbitrary Rust
-state. Context menus can target users or messages.
+```rust
+#[context_menu(name = "User info", kind = user)]
+async fn user_info(ctx: Context) -> Result<()> {
+    let user = ctx.target_user().ok_or_else(|| Error::other("Missing user target"))?;
+    ctx.respond(format!("{} ({})", user.name, user.id)).await
+}
+// bot.add_context_menu(user_info())?;
+```
 
-For interactions, `respond` sends the initial response (ephemerally where
-supported), `defer` acknowledges work before a later response, and
-`defer_update` acknowledges a component update.
+Chọn Apps → User info trên người dùng. `kind = message` dùng với `ctx.target_message()` trên tin nhắn. Hai loại menu sync theo loại riêng, không có mô tả hoặc tham số. `respond` trả ephemeral.
 
-## 6. Voice and background tasks
+### Autocomplete cho tham số slash
 
-Voice is opt-in: configure the bot with `.voice(true)`. The framework then
-initializes Songbird and enables the voice-state intent. Join the invoking
-user's voice channel with `ctx.join_voice().await?`; voice operations require
-the gateway to be ready and appropriate bot permissions.
+```rust
+async fn pick_fruit(_ctx: Context, partial: String) -> Vec<(String, String)> {
+    let prefix = partial.to_lowercase();
+    ["apple", "banana", "cherry"]
+        .into_iter()
+        .filter(|fruit| fruit.starts_with(&prefix))
+        .map(|fruit| (fruit.to_owned(), fruit.to_owned()))
+        .collect()
+}
 
-Background tasks can be declared with `#[r#loop(seconds = 60)]`,
-`#[r#loop(minutes = 5)]`, or `#[r#loop(hours = 1)]` and registered using
-`bot.add_task(...)`. Loops start after the gateway becomes ready. `stop()`
-waits for the active callback to finish; `cancel()` cancels the waiting
-callback. Task failures and lifecycle hooks can be handled through the
-attributes described in the implementation.
+#[slash(description = "Pick a fruit with autocomplete")]
+async fn pick(ctx: Context, #[autocomplete = pick_fruit] fruit: String) -> Result<()> {
+    ctx.send(format!("You picked {fruit}.")).await?;
+    Ok(())
+}
+// bot.add_slash(pick())?;
+```
 
-## 7. Syncing and clearing application commands
+Gắn `#[autocomplete = provider]` lên tham số `String`, `i64` hoặc `f64` (kể cả `Option<T>`). Hàm async nhận `(Context, String)`; đối số thứ hai luôn là chuỗi đang gõ, kể cả `"-"` hay `"-1."` cho số. Provider trả cặp `(nhãn, giá trị)` trong `Vec<(String, String)>`, `Vec<(String, i64)>` hoặc `Vec<(String, f64)>` tương ứng; dùng `Result<Vec<...>>` của framework nếu có thể lỗi. Ví dụ provider Number trả `vec![("Quarter".into(), 0.25_f64)]`: phản hồi giữ nguyên phần thập phân, không cast sang số nguyên. Number lọc NaN/±infinity, số ngoài ±2^53 và ngoài min/max; `0.0` và `-0.0` tính là cùng giá trị.
 
-`CommandTree` provides explicit sync and clear operations. Clearing is never
-performed automatically; use `CommandTree::sync_all(...)`,
-`CommandTree::clear_commands(...)`, or `CommandTree::clear_all(...)` from a
-maintenance command or tool.
+Dùng được trên slash độc lập, nhánh slash của hybrid và subcommand. Nếu tham số dùng `#[param(rename = "...")]`, framework tìm option theo tên đã sync. Gợi ý chạy riêng, không chạy callback/checks/hooks/cooldown của lệnh và không đòi các tham số bắt buộc khác đã nhập. Nếu lựa chọn cần kiểm tra quyền, hãy kiểm tra ngay trong provider để tránh lộ dữ liệu. Provider chỉ trả gợi ý, không gửi tin nhắn hay defer, và nên hoàn tất trong thời hạn phản hồi của Discord.
 
-## 8. Verify locally
+Framework bỏ lựa chọn sai kiểu, vượt giới hạn hoặc trùng giá trị và trả tối đa 25 lựa chọn hợp lệ theo thứ tự provider. Provider lỗi/panic hoặc request không hợp lệ trả danh sách rỗng.
 
-From the workspace root:
+## 12. Background tasks
+
+Dùng `#[r#loop(seconds = 60)]`, `#[r#loop(minutes = 5)]` hoặc `#[r#loop(hours = 1)]` trên `async fn` nhận một `Arc<BotState>` và trả `Result<()>`. Vì `loop` là từ khóa Rust, tên macro phải viết raw identifier `r#loop`; chỉ chọn đúng một đơn vị và giá trị phải là literal số dương hữu hạn.
+
+```rust
+#[r#loop(minutes = 5)]
+async fn reminder(state: Arc<BotState>) -> Result<()> {
+    // dùng state.http hoặc state.cache
+    Ok(())
+}
+
+bot.add_task(reminder()?)?;
+```
+
+Task bắt đầu một lần sau `Ready`, không nhân đôi khi reconnect. Interval
+chạy ngay rồi đợi từ cuối vòng; `change_interval(Duration)` tính lại cả lần
+đợi đang diễn ra. `#[r#loop(time = "07:00")]` chờ tới 07:00 UTC mỗi ngày
+và không nhận `change_interval`.
+
+Thêm `before_loop = before`, `after_loop = after`, `error = on_error` vào
+macro. Hai hook vòng đời là `async fn(Arc<BotState>) -> Result<()>`; error
+handler là `async fn(Arc<BotState>, Error)` và thay log mặc định. Lỗi vòng
+thường không dừng loop; `add_exception_type(fn(&Error) -> bool)` đưa lỗi
+khớp vào retry sau backoff 1–60 giây thay vì gọi handler. Có thể remove/clear
+các predicate. `count()` đếm lần callback đã trả về (kể cả lỗi), `failed()`
+phản ánh kết quả gần nhất; cả hai reset khi start. `next_iteration()` là
+mốc monotonic khi đang đợi; `is_running()` bao gồm cả cleanup.
+
+`stop().await` không chạy vòng mới nhưng chờ callback hiện tại; `cancel().await`
+huỷ callback đang đợi. Cả hai chạy `after_loop`; gọi từ callback chỉ gửi tín
+hiệu để không tự chờ. Bot shutdown cũng cancel. Cleanup bất đồng bộ chưa
+hoàn thành sẽ giữ task ở trạng thái đang chạy.
+
+## Webhook helper (không cần bot/gateway)
+
+`Webhook` có trong prelude. Hai constructor **đồng bộ**, chỉ kiểm tra cục bộ,
+không fetch metadata hay xác thực token qua mạng:
+
+```rust
+let hook = Webhook::from_url(&secret_url)?
+    .username("Notifier")
+    .avatar_url("https://example.com/avatar.png");
+// Hoặc: Webhook::from_id_token(123456789_u64, secret_token)?;
+let message = hook.send("Hello").await?;
+hook.edit(message.id, Embed::new().title("Updated")).await?;
+hook.delete(message.id).await?;
+```
+
+`send` nhận cùng `IntoSend` như Context (`&str`, `String`, `Embed`) và trả
+`Message`; username/avatar là defaults cho send, không áp dụng edit. `edit` thay
+nội dung và xóa kiểu nội dung cũ (text/embeds). `delete` xóa **message**, không
+xóa webhook. HTTP Serenity dùng webhook token, không dùng bot token.
+
+URL chỉ nhận HTTPS với host chính xác `discord.com`, `discordapp.com`,
+`canary.discord.com`, `ptb.discord.com`; path `/api/webhooks/{id}/{token}` hoặc
+`/api/v10/webhooks/{id}/{token}`. Không nhận port, userinfo, query, fragment,
+extra path; ID dương, token ASCII chữ/số/`_`/`-` không rỗng. Cú pháp hợp lệ
+không đảm bảo credential còn hiệu lực. Debug che credential; lỗi request dùng
+`Error` chung với chi tiết upstream bị lược bỏ để tránh lộ URL/token. Không log
+URL/token. Chưa hỗ trợ thread, file upload hoặc quản lý webhook. Demo full_bot
+chỉ compile, không tự gọi webhook; không có kiểm chứng live trong phiên này.
+
+## Guild moderation trong Context
+
+Các helper chỉ dùng trong guild; DM trả lỗi trước request. Đây là wrapper REST,
+**không tự cấp quyền cho người gọi command**: command phải kiểm tra invoker
+(`ctx.author_has_permission(...)` hoặc check macro) và bot cũng cần quyền Discord.
+Demo `moderation_example` trong full_bot chỉ compile, không là command/không tự
+chạy; demo còn kiểm tra invoker trước bất kỳ tác vụ nào.
+
+```rust
+// Chỉ gọi sau khi đã kiểm tra quyền invoker trong command của bạn.
+ctx.timeout_member(user_id, Duration::from_secs(60)).await?;
+ctx.remove_timeout(user_id).await?;
+let deleted = ctx.purge(25).await?;
+let thread = ctx.create_thread("Discussion").await?;
+```
+
+- `timeout_member(UserId, Duration) -> Result<()>`: duration dương, tối đa đúng
+  28 ngày; 0 và lớn hơn giới hạn trả lỗi cục bộ (dùng remove_timeout để xóa).
+  Duration dưới millisecond được làm tròn lên 1ms; arithmetic/timestamp checked.
+  Bot cần **MODERATE_MEMBERS**, đúng role hierarchy; Discord có thể từ chối
+  owner/admin/target không hợp lệ. `remove_timeout(UserId) -> Result<()>` gửi
+  `communication_disabled_until: null`.
+- `purge(usize) -> Result<usize>` lấy tối đa limit message mới nhất ở kênh hiện
+  tại theo trang tối đa 100; limit 0 không request. Bot cần **VIEW_CHANNEL**,
+  **READ_MESSAGE_HISTORY**, **MANAGE_MESSAGES**. Bulk chỉ 2..=100 ID đủ mới;
+  singleton và tin >=14 ngày xóa riêng. Có margin 1 phút trước mốc 14 ngày để
+  tránh request in-flight vượt mốc (tin sát mốc cũng xóa riêng). Không có filter
+  hay tự loại pinned/bot/user messages; limit lớn có thể nhiều request/rate limit.
+  Chỉ tăng count sau request delete thành công. Single count theo request thành
+  công; bulk count là số ID **được Discord chấp nhận**, vì bulk API không trả
+  trạng thái từng message (message đã bị xóa đồng thời có thể vẫn nằm trong count).
+  Dừng ngay lỗi đầu tiên và trả Err; các delete đã thành công trước đó không được
+  rollback, không có partial count trong Err. Trạng thái kênh có thể thay đổi khi
+  đang phân trang/xóa; clock/network delay có thể khiến request bulk bị từ chối.
+- `create_thread(name) -> Result<GuildChannel>` tạo **public thread** trực tiếp
+  từ kênh hiện tại, không từ message, không tạo private thread. Tên 1..=100
+  Unicode characters, không được chỉ whitespace. Bot cần **CREATE_PUBLIC_THREADS**
+  (và VIEW_CHANNEL/SEND_MESSAGES_IN_THREADS để sử dụng). Parent phải hỗ trợ public
+  thread; forum/media/thread parent cần API khác nên Discord sẽ từ chối.
+- HTTP **403** được đổi thành `Error::Check(BotMissingPermission)` với permission
+  và gợi ý hierarchy/parent tương ứng; các lỗi API khác giữ `Error::Api` chung.
+  Chưa kiểm chứng live moderation; không gọi API thật trong unit test.
+
+## 13. Voice qua Songbird
+
+Voice là opt-in trên **Bot**: `Bot::new("!").voice(true)`. Mặc định không khởi tạo manager, không đăng ký Songbird vào client và không thêm intent. Khi bật, framework thêm `GUILD_VOICE_STATES` lúc startup dù `.intents(...)` đặt trước hay sau `.voice(true)`; Serenity chuyển tiếp voice events cho Songbird.
+
+```rust
+#[command]
+async fn join(ctx: Context) -> Result<()> {
+    let channel = ctx.author_voice_channel().await
+        .ok_or_else(|| Error::other("Bạn chưa vào kênh thoại"))?;
+    let _call = ctx.join_voice().await?;
+    ctx.send(format!("Đã vào kênh {channel}")).await?;
+    Ok(())
+}
+#[command]
+async fn leave(ctx: Context) -> Result<()> {
+    ctx.leave_voice().await?;
+    ctx.send("Đã rời kênh thoại").await?;
+    Ok(())
+}
+// let bot = Bot::new("!").voice(true);
+```
+
+- `ctx.author_voice_channel().await -> Option<ChannelId>` tra voice state trong cache guild; `None` nếu DM, chưa vào kênh hoặc thiếu cache.
+- `ctx.join_voice().await -> Result<VoiceCall>` join kênh người gọi, lỗi rõ nếu chưa ở kênh/voice bị tắt.
+- `ctx.leave_voice().await -> Result<()>` rời voice của guild.
+- `bot.join_voice(guild_id, channel_id).await -> Result<VoiceCall>` và `bot.leave_voice(guild_id).await` dùng khi chỉ định trực tiếp. Gọi sau khi gateway ready; `run(&self, token)` cho phép giữ `Arc<Bot>` cho tác vụ khác. Không await join trước khi gateway chạy vì chưa có shard để hoàn tất handshake.
+- `VoiceCall::leave().await`, `move_to(channel_id).await`, `stop().await` là wrapper quanh Songbird; stop dừng audio nhưng không disconnect. `leave` giải phóng call của guild.
+- Escape hatches: `discord::serenity` và `discord::songbird`; API VoiceCall không lộ kiểu Songbird.
+
+Voice dùng Songbird **0.6.1** và Symphonia cho file cục bộ. Đặt `DISCORD_VOICE_DEBUG=1` để bật chẩn đoán vị trí/trạng thái; lỗi giải mã vẫn được báo khi tắt debug. `enqueue_file(path).await?` trả `0` nếu phát ngay, `1` nếu đứng đầu danh sách chờ; giải mã diễn ra sau đó. `now_playing()` xem bài hiện tại, `queue()` xem các đường dẫn chờ theo thứ tự, `skip()` chuyển bài, và `clear_queue()` chỉ bỏ các bài chờ. `play_file()` vẫn phát thay thế và xóa các bài chờ. `stop()` và `leave()` dọn cả hàng đợi. Dùng `ctx.voice_call()?` để điều khiển mà không join/move. Bot test có `!play`, `!queue`, `!skip`, `!stop`, `!join` và `!leave`.
+
+`pause().await?`, `resume().await?` và `set_volume(level).await?` áp dụng cho bài hiện tại; không tác động khi không có bài. `is_paused().await` phản ánh yêu cầu pause đã gửi chứ không phải trạng thái xác nhận từ mixer; trả `false` khi rảnh. Bài mới luôn tự phát với mức `1.0`. Mức âm lượng phải hữu hạn và trong `0.0..=2.0` (`0.0` tắt tiếng, trên `1.0` có thể méo tiếng). Bot test có `!pause` và `!resume`.
+
+`#[event]` và `#[listener]` nhận `on_voice_state_update(ctx: EventContext, old: Option<VoiceState>, new: VoiceState)` với `VoiceState` từ `discord::model`. `old` có thể thiếu vì cache; `new.channel_id == None` khi rời kênh. Bot test chờ 30 giây khi chỉ còn bot trong kênh, hủy nếu người dùng quay lại, và không tự rời nếu chưa phân loại được người trong kênh. `VoiceCall::from_event(&ctx, guild_id).await` lấy call có sẵn cho listener mà không join. **Chưa test live Discord.**
+
+## 13. Kiểm chứng không token
+
+Từ root workspace:
 
 ```sh
 cargo check --all-targets
@@ -151,9 +605,397 @@ cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 ```
 
-These checks do not prove that Discord accepts a payload or that a live bot has
-the necessary intents and permissions. Keep tokens in environment variables
-or a local `.env` file; never commit them.
+Chạy bot mẫu khi có token trong môi trường (không ghi token vào source/log):
 
-For an additional example, see
-[`discord/examples/full_bot.rs`](discord/examples/full_bot.rs).
+```sh
+cargo run -p discord --example full_bot
+```
+
+Có thể đặt `DISCORD_GUILD_ID` để sync vào server dev. Test kiểm tra logic/đăng ký/biên dịch, không chứng minh Discord chấp nhận payload, quyền/intents đủ, UI thực sự hiện hay bot đã join voice.
+
+## Presence
+
+```rust
+use discord::prelude::*;
+let bot = Bot::new("!").activity(Activity::listening("!help")).status(Status::Online);
+```
+
+Trong command, gọi `ctx.set_activity(Activity::playing("Demo"))?`,
+`ctx.set_status(Status::Idle)?`, `ctx.set_presence(None, Status::Online)?`
+hoặc `ctx.clear_activity()?`. Startup gửi presence trong IDENTIFY. Đổi lúc
+chạy chỉ áp dụng shard của sự kiện; Serenity không trả xác nhận gateway.
+Streaming chỉ chấp nhận HTTPS Twitch/YouTube theo danh sách host đã kiểm tra.
+
+## Gửi file và reaction
+
+Với prefix hoặc slash `Context`, `ctx.send_file(path).await?` gửi một file; `ctx.send_with_files("caption", [path_a, path_b]).await?` gửi nội dung cùng nhiều file. Tên upload lấy từ basename của từng đường dẫn. Đọc file cục bộ xong mới gửi request; đường dẫn không tồn tại/không đọc được trả lỗi rõ trước HTTP. Gọi `ctx.react("✅").await?` trong prefix command để reaction vào tin nhắn gọi lệnh; slash context không có tin nhắn gốc và trả lỗi. Không chấp nhận đường dẫn do người dùng cung cấp trực tiếp tới bot, trừ khi đã xác thực/giới hạn rõ ràng.
+
+Giới hạn upload của Discord thay đổi theo loại tài khoản, server, endpoint và cấu hình hiện hành; không giả định một ngưỡng cố định trong ứng dụng. Discord có thể từ chối file vượt quota hoặc giới hạn kích thước tổng request, vì vậy kiểm tra tài liệu/API Discord hiện hành và xử lý lỗi khi upload. Với file lớn, cân nhắc không đọc đồng bộ trên executor và giới hạn kích thước trước khi nạp toàn bộ vào bộ nhớ.
+
+## Poll
+
+`ctx.send_poll("Trưa nay ăn gì?", ["Phở", "Cơm tấm", "Bún bò"], Duration::from_secs(3600), false).await?` tạo poll ở kênh hiện tại hoặc làm response/follow-up của interaction. Framework kiểm tra câu hỏi không trắng (tối đa 300 ký tự), 2–10 đáp án không trắng (mỗi đáp án tối đa 55 ký tự) và thời hạn là số giờ nguyên từ 1 giờ đến 32 ngày; `multiple` bật chọn nhiều đáp án. Có thể kết thúc sớm bằng `ctx.end_poll(message_id).await?`. API gửi HTTP qua builder Serenity và không tự xác minh quyền `SEND_POLLS`, trạng thái poll hay việc Discord hiển thị live.
+
+Nếu gọi `ctx.defer().await?` rồi gửi poll ngay, framework dùng PATCH response gốc để hoàn tất defer; poll đầu tiên không đi qua đường create-followup tương thích. Trạng thái pending dùng chung giữa các clone của `Context`, chỉ được xoá sau HTTP thành công. Sau khi defer đã hoàn tất bằng text hoặc poll, các lần gửi tiếp theo vẫn dùng follow-up như trước. Serenity 0.12.5 chưa có setter poll trên edit builder nên riêng nhánh này dùng HTTP Serenity với payload poll đã serialize. Demo `deferred_poll_example` trong `full_bot.rs` chỉ kiểm tra biên dịch, không đăng ký lệnh hay gửi request trong tests; vẫn cần xác minh live.
+
+## GroupCog và converter bổ sung
+
+Đặt `#[cog(group = "lookup")]` trên impl cog: các slash/hybrid slash được thêm vào một `SlashCommandGroup` khi `add_cog`, prefix giữ nguyên. `remove_cog` cũng tháo group/child thuộc cog. Không hỗ trợ group lồng nhau.
+
+Prefix `User` nhận ID/mention hoặc username/global display name chính xác, phân biệt hoa thường. Ưu tiên cache user toàn cục (kể cả ID); cache miss theo ID gọi REST get-user, theo tên duyệt REST thành viên của guild hiện tại. Không có tìm username toàn Discord: ở DM chỉ tra cache theo tên; tên trùng trả lỗi, nickname guild không dùng cho User. REST fallback guild cần quyền/intents thích hợp.
+
+`discord::ext::commands::{Literal, LiteralValues, PartialMessage}`: khai báo một marker implement `LiteralValues` với `const VALUES: &'static [&'static str] = &["short", "long"];`, rồi dùng tham số `Literal<Marker>` và đọc `.as_str()`. Giá trị phải khớp chính xác. `PartialMessage` nhận ID (kênh hiện tại) hoặc link HTTPS Discord khớp guild/DM của context; chỉ chứa `channel_id` và `message_id`, không fetch nội dung hay xác minh tồn tại. Demo đủ ba converter và GroupCog nằm trong `full_bot.rs`.
+
+## Scheduled events của guild
+
+`ctx.create_scheduled_event(name, start, kind, description).await?`, `ctx.list_scheduled_events().await?`, `ctx.delete_scheduled_event(id).await?` chỉ dùng trong guild. `Timestamp`, `ScheduledEvent`, `ScheduledEventId` và `ScheduledEventKind` có trong prelude/model. Kind là `Voice { channel_id }` hoặc `External { location, end_time }`; start phải ở tương lai và external end phải sau start. Tên không trắng/tối đa 100 ký tự, location không trắng/tối đa 100, description tối đa 1000. HTTP 403 chuyển thành lỗi quyền dễ hiểu; command phải tự authorize invoker. Discord xác minh loại kênh/quyền/trạng thái thực tế; chưa có edit, subscription hay scheduled-event gateway parity. Ví dụ compile-only trong full_bot không được gọi và không tạo sự kiện khi khởi động.
+
+## Inspection API của Bot
+
+`bot.commands().await` trả snapshot `Vec<CommandInfo>` đã sort, gồm prefix/slash, group/child và context menu, không lặp alias. Metadata có `name`, `kind`, `description`, `aliases`, `guild_id`. Child dùng tên đầy đủ `group child`; global và guild registrations được liệt kê riêng.
+
+`bot.get_prefix_command("alias").await` áp dụng cấu hình case-insensitive, nhận cả group và `group child`; `bot.get_slash_command("demo ping")` tra scope global (slash không có alias). `get_guild_slash_command(guild, name)` ưu tiên guild và chỉ fallback global khi root không bị override. `get_cog(name)` / `cogs()` trả `CogInfo` theo tên phân biệt hoa thường. Các kiểu metadata export từ `discord::ext::commands`, không có callback, Arc cooldown hay handle ghi registry. Sửa snapshot không sửa Bot; snapshot không tự cập nhật sau remove. full_bot chụp danh sách sau setup và in nó khi Ready.
+
+## Chờ sự kiện
+
+Tạo `ctx.state().wait_for_message(check, timeout)` trước khi gửi câu hỏi, rồi await future. `wait_for_reaction` quan sát reaction-add. Predicate nhận tham chiếu payload và không nên block. Sự kiện vẫn được dispatch bình thường; drop future huỷ đăng ký, hết giờ trả `Error::WaitTimeout`.
+
+## Sharding và cluster theo shard
+
+Mặc định vẫn dùng một shard (`Client::start` của Serenity). Không cần đổi code cho bot nhỏ.
+Discord yêu cầu sharding khi bot đạt khoảng 2.500 guild; số shard thực tế còn phụ thuộc
+khuyến nghị `/gateway/bot`, giới hạn session/IDENTIFY và cấu hình ứng dụng.
+
+```rust
+use discord::prelude::*;
+
+let single = Bot::new("!");
+let auto = Bot::new("!").sharding(true);          // Discord khuyến nghị bao nhiêu, chạy bấy nhiêu
+let all = Bot::new("!").shard_count(8);           // một process chạy cả 8 shard
+let cluster = Bot::new("!").shard_count(8).shard_id(3); // chỉ shard 3 trong tổng 8
+```
+
+`Bot::builder()` / `BotBuilder` và low-level `ClientBuilder` cũng hỗ trợ ba builder này.
+`sharding(false)` tắt lựa chọn auto; các giá trị count/id đã cấu hình vẫn được giữ.
+Cấu hình được kiểm tra trước khi khởi tạo kết nối: count phải >= 1; ID cần count và
+phải < count. Auto không được trộn với count hoặc ID, bất kể thứ tự gọi builder;
+framework trả lỗi thay vì âm thầm ưu tiên một chế độ. API chính thức là
+`shard_count(total).shard_id(id)`, không có `shard_cluster(id, total)`.
+
+### Phân phối guild và inspection
+
+`shard_for_guild(guild_id, total_shards)?` trong prelude trả `(guild_id >> 22) % total_shards`;
+count bằng 0 trả lỗi. Discord phân phối sự kiện ở gateway theo cặp `[id, total]` trong
+IDENTIFY, framework không lọc lại guild tại dispatcher.
+
+`bot.shard_info().await` và `client.shard_info().await` trả `ShardInfo` chứa `shard_ids`
+đã sort và method `shard_count()`. Đây là snapshot các runner đã được Serenity khởi tạo
+trong **process hiện tại**, không phải tổng shard của toàn cluster hay cam kết tất cả đã Ready.
+Trước startup snapshot rỗng; startup có thể tăng dần, reconnect/shutdown có thể làm snapshot thay đổi.
+API không trả handle ShardManager; sửa snapshot không tác động runtime.
+Muốn kiểm tra Bot trong khi `run(&self)` còn hoạt động, giữ một tham chiếu/Arc của Bot
+và gọi inspection từ một async task khác. `Client::run(&mut self)` mượn độc quyền client;
+inspection low-level dùng được khi client không đang bị mượn bởi future run đó.
+
+### Một process, nhiều shard
+
+- Application command sync chạy **tối đa một lần mỗi lần run** qua atomic gate ở Ready;
+  không phải một lần mỗi shard. Lỗi sync vẫn cần xem log; không tự retry ở Ready tiếp theo.
+- Task loops dùng chung tín hiệu run và chỉ tự start một lần dù nhiều Ready đến đồng thời.
+- Presence cấu hình trên builder được đưa vào IDENTIFY của **mọi shard**. Thay đổi qua
+  `Context` lúc chạy chỉ gửi tới shard của sự kiện, không broadcast toàn bộ bot.
+- BotState/waiter registry và cache dùng chung trong process. Waiter có thể nhận sự kiện
+  từ bất kỳ shard nào của process, không có bộ lọc theo shard ở framework.
+- Một Songbird manager nhận các sender shard từ Serenity và chọn shard theo guild.
+  Queue vẫn tách theo guild như trước; không sửa thuật toán phát nhạc.
+- Ctrl+C được theo dõi trong phạm vi run; nếu đến trước khi có runner thì giữ yêu cầu dừng
+  trong lúc startup tiếp tục. Khi có runner, gọi `shutdown_all`; đường gateway trả lỗi cũng
+  dọn các sibling shard. Nếu startup không hoàn thành/không bao giờ tạo runner, yêu cầu
+  Ctrl+C sớm phải đợi lỗi startup; đây không phải cam kết timeout dừng cứng.
+- Mỗi Bot có voice nên được tạo mới cho mỗi lần chạy gateway. Songbird giữ thông tin
+  định tuyến từ lần khởi tạo đầu; không hỗ trợ chạy đồng thời/reuse cùng một Bot voice
+  với token hay tổng shard khác. Đây không phải cơ chế hot-restart/hot-resharding.
+
+### Cluster không phải shared state
+
+Chạy nhiều process cùng token và **cùng shard_count**, mỗi process có ID khác nhau:
+ví dụ process A chạy `.shard_count(2).shard_id(0)`, process B chạy
+`.shard_count(2).shard_id(1)`. Không chạy trùng ID. Mỗi process chỉ nhận guild thuộc shard
+của mình; cache, view state, cooldown, waiter và queue không được chia sẻ giữa process.
+Muốn chia sẻ, ứng dụng tự dùng database/cache/message bus bên ngoài.
+
+Sync chỉ được chặn trùng **trong một run/process**, không phải khoá phân tán toàn cluster.
+Các process phải dùng cùng command definitions/scope hoặc phối hợp deployment bên ngoài;
+framework không cung cấp distributed command-sync leader hay điều phối IDENTIFY liên máy.
+Voice chỉ điều khiển được guild thuộc shard mà process thực sự sở hữu.
+
+### Demo và kiểm chứng live
+
+```sh
+# Từ root: example có sẵn bốn lựa chọn single (mặc định), auto, all, cluster.
+DISCORD_SHARD_MODE=auto cargo run -p discord --example full_bot
+# all cố định 8; cluster cố định total=8, id=3 (minh hoạ, cần các process còn lại).
+
+# Bot riêng: mặc định 1 shard và 10 application commands.
+cd dcr/test
+DEMO_SHARDS=2 cargo run --locked
+# Tuỳ chọn bật thêm 5 application probes, không cần cho kiểm tra sharding:
+DEMO_SHARDS=2 DEMO_DIAGNOSTICS=1 cargo run --locked
+```
+
+`DEMO_SHARDS` phải là số nguyên dương u32; không đặt thì hành vi cũ. Không cần sửa `.env`.
+Các lệnh prefix chẩn đoán vẫn có sẵn; `DEMO_DIAGNOSTICS=1` bật thêm các slash probes/menu
+của đợt trước và nâng tổng application commands từ 10 lên 15.
+Xem checklist sharding ở cuối `FIXES.md`. Compile/unit tests không chứng minh kết nối,
+IDENTIFY/presence, sync, reconnect, voice hoặc shutdown đã chạy thành công trên Discord thật.
+
+## Quản trị guild
+
+Các helper trên `Context` (chỉ dùng trong guild; gọi ở DM trả lỗi rõ ràng).
+Chúng **không** tự kiểm tra quyền của người gọi lệnh — lệnh phải tự
+authorize invoker. Nếu bot thiếu quyền, Discord trả 403 và helper ánh xạ
+thành lỗi `BotMissingPermission` kèm tên quyền (MANAGE_ROLES /
+MANAGE_CHANNELS / MANAGE_GUILD).
+
+### Roles (quyền bot cần: MANAGE_ROLES)
+
+```rust
+let role = ctx.create_role(
+    RoleOptions::new().name("Moderator").color(Color::GREEN).hoist(true),
+).await?;
+ctx.edit_role(role.id, RoleOptions::new().mentionable(true)).await?;
+ctx.add_role(user_id, role.id).await?;
+ctx.remove_role(user_id, role.id).await?;
+ctx.set_role_position(role.id, 3).await?; // trả về danh sách role đã sắp xếp lại
+ctx.delete_role(role.id).await?;
+```
+
+`RoleOptions` mọi trường đều tuỳ chọn; khi tạo, `name` là bắt buộc
+(1–100 ký tự). Đổi vị trí role: Discord sắp xếp lại theo vị trí tương
+đối và bot không đưa role lên trên role cao nhất của chính nó được.
+
+### Channels và categories (MANAGE_CHANNELS)
+
+```rust
+let category = ctx.create_category("Khu vực mới", ChannelOptions::new()).await?;
+let channel = ctx.create_text_channel(
+    "thong-bao",
+    ChannelOptions::new().topic("Nơi đăng thông báo").category_id(category.id),
+).await?;
+let voice = ctx.create_voice_channel(
+    "Phòng họp",
+    ChannelOptions::new().bitrate(64000).user_limit(10),
+).await?;
+ctx.edit_channel(channel.id, EditChannelOptions::new().category(None)).await?; // đưa ra khỏi category
+ctx.delete_channel(channel.id).await?;
+ctx.delete_category(category.id).await?;
+```
+
+- `ChannelOptions`: `topic` (≤ 1024 ký tự), `nsfw`, `slowmode_seconds`
+  (0–21600), `category_id`, `position`, `bitrate`/`user_limit` (voice),
+  `overwrites`.
+- Permission overwrite dùng kiểu riêng của framework:
+  `ChannelOverwrite::role(role_id, allow, deny)` /
+  `ChannelOverwrite::member(user_id, allow, deny)` với `allow`/`deny` là
+  `Permissions`.
+- Category chính là một channel. **Xoá category không xoá các kênh bên
+  trong** — chúng thành kênh không thuộc category nào (hành vi của
+  Discord). Di chuyển kênh vào/ra category đi qua
+  `EditChannelOptions::category(...)`: `Some(id)` đưa vào, `Some(None)`
+  đưa ra, không đặt thì giữ nguyên. `edit_category`/`delete_category`
+  là cùng thao tác với bản channel, đặt tên cho rõ ý.
+
+### AutoMod (MANAGE_GUILD)
+
+```rust
+let rule = ctx.create_automod_rule(
+    AutoModRuleBuilder::keyword("Chặn spam", vec!["spam".into(), "scam*".into()])
+        .allow_list(vec!["scamper".into()])
+        .action(AutoModAction::BlockMessage { custom_message: Some("Đừng spam.".into()) })
+        .action(AutoModAction::SendAlert(channel_id))
+        .action(AutoModAction::Timeout(Duration::from_secs(600))),
+).await?;
+let rules = ctx.list_automod_rules().await?;
+ctx.edit_automod_rule(rule.id, builder_moi).await?;
+ctx.delete_automod_rule(rule.id).await?;
+```
+
+- Trigger hỗ trợ: `Keyword` (danh sách từ khoá + allow list) và
+  `KeywordPreset` (preset dựng sẵn của Discord: `Profanity`,
+  `SexualContent`, `Slurs` qua `KeywordPresetType`). Trigger khác
+  (spam, mention spam, member profile) chưa bọc.
+- Action hỗ trợ: `BlockMessage` (kèm custom message tuỳ chọn),
+  `SendAlert`, `Timeout` (> 0, ≤ 28 ngày). Event type cố định là
+  MessageSend. Có `enabled`, `exempt_roles`, `exempt_channels`.
+- Sự kiện automod được chuyển tiếp qua `#[event]`/`#[listener]` và
+  trait `EventHandler`: `on_auto_moderation_rule_create`,
+  `on_auto_moderation_rule_update`, `on_auto_moderation_rule_delete`,
+  `on_auto_moderation_action_execution` (cần intents
+  AUTO_MODERATION_CONFIGURATION / AUTO_MODERATION_EXECUTION).
+
+## Sự kiện gateway
+
+Ngoài các sự kiện cơ bản (`on_ready`, `on_message`, reaction,
+member, role, thread, voice state, automod), framework chuyển tiếp
+gần như toàn bộ bảng sự kiện của serenity qua cùng một cơ chế
+`#[event]` / `#[listener]` / trait `EventHandler`, tên dạng
+`on_<tên sự kiện>`:
+
+- Kết nối: `on_resume`, `on_cache_ready`, `on_shards_ready`,
+  `on_shard_stage_update`, và `on_raw_event` — nhận mọi sự kiện
+  dạng `discord::model::GatewayEvent` trước khi dispatch theo kiểu
+  (tương đương họ `on_raw_*` của discord.py ở mức payload đã parse).
+- Kênh: `on_channel_create`, `on_category_create`,
+  `on_category_delete`, `on_channel_delete`, `on_channel_update`,
+  `on_channel_pins_update`.
+- Guild: `on_guild_update`, `on_guild_ban_addition`,
+  `on_guild_ban_removal`, `on_guild_emojis_update`,
+  `on_guild_stickers_update`, `on_guild_integrations_update`,
+  `on_guild_members_chunk`, `on_guild_role_update`,
+  `on_guild_audit_log_entry_create`, `on_integration_create`,
+  `on_integration_update`, `on_integration_delete`,
+  `on_webhook_update`.
+- Presence/gõ phím: `on_presence_update`, `on_presence_replace`,
+  `on_typing_start`, `on_user_update`.
+- Tin nhắn: `on_message_delete_bulk`, `on_reaction_remove_all`,
+  `on_reaction_remove_emoji`, `on_poll_vote_add`,
+  `on_poll_vote_remove`, `on_command_permissions_update`.
+- Thread: `on_thread_update`, `on_thread_list_sync`,
+  `on_thread_member_update`, `on_thread_members_update`.
+- Scheduled events: `on_guild_scheduled_event_create/update/delete`,
+  `on_guild_scheduled_event_user_add/user_remove`.
+- Stage/soundboard/voice: `on_stage_instance_create/update/delete`,
+  `on_soundboard_sounds`, `on_soundboard_sound_create/update/delete`,
+  `on_soundboard_sounds_update`, `on_voice_server_update`,
+  `on_voice_channel_status_update`.
+- Entitlement: `on_entitlement_create/update/delete`.
+
+Các sự kiện mới yêu cầu viết đủ tham số theo chữ ký (ví dụ
+`on_channel_update(ctx, old, new)`). Kiểu payload nằm trong
+`discord::model` (một phần có sẵn qua prelude: `Presence`,
+`GatewayEvent`, `AuditLogEntry`, `Entitlement`, `StageInstance`...).
+Lưu ý intents: mỗi sự kiện cần intent tương ứng (ví dụ
+GUILD_PRESENCES cho presence, GUILD_MESSAGE_TYPING cho typing).
+
+## Context helper đợt 2
+
+Các helper bổ sung trên `Context` (cùng quy ước: không tự authorize
+invoker, bot thiếu quyền → lỗi `BotMissingPermission`):
+
+- **Audit log** (VIEW_AUDIT_LOG):
+  `ctx.audit_logs(AuditLogQuery::new().limit(20).action(...).user(...).before(...))`
+  → `Vec<AuditLogEntry>`, mới nhất trước.
+- **Invites:** `ctx.guild_invites()`, `ctx.channel_invites()`,
+  `ctx.create_invite(InviteOptions::new().max_age_seconds(3600).max_uses(1))`
+  cho kênh hiện tại, `ctx.delete_invite(code)`.
+- **Pins & typing:** `ctx.pins()`, `ctx.pin_message(id)`,
+  `ctx.unpin_message(id)`; `ctx.trigger_typing()` hiện "đang gõ…"
+  một lần, `let typing = ctx.start_typing();` giữ trạng thái tới khi
+  `typing.stop()` hoặc guard bị drop.
+- **Stage:** `ctx.create_stage_instance(stage_channel, "Chủ đề", true)`,
+  `ctx.stage_instance(ch)`, `ctx.edit_stage_instance(ch, "Chủ đề mới")`,
+  `ctx.delete_stage_instance(ch)`.
+- **Soundboard** (MANAGE_GUILD): `ctx.create_soundboard_sound("airhorn", &bytes, SoundboardOptions::new().volume(0.8))`
+  từ bytes MP3/OGG thô; `ctx.soundboard_sounds()`,
+  `ctx.edit_soundboard_sound(id, opts)`, `ctx.delete_soundboard_sound(id)`,
+  và phát vào kênh voice: `ctx.send_soundboard_sound(voice_channel, sound_id, None)`.
+- **Forum:** `ctx.create_forum_post(forum_channel, ForumPostOptions::new("Tiêu đề", "Nội dung"))`
+  → thread vừa tạo (`GuildChannel`); có `.add_tag(id)` và
+  `.slowmode_seconds(n)`.
+- **Bulk ban & prune:** `ctx.bulk_ban(&[user_ids], delete_message_seconds)`
+  (tối đa 200 user, trả về banned/failed), `ctx.prune_count(days)`
+  đếm thử và `ctx.prune(days)` prune thật (1–30 ngày, KICK_MEMBERS).
+
+## Bản địa hoá lệnh slash & tham số enum
+
+**Bản địa hoá** bằng attribute, cú pháp `"locale=giá trị; locale=giá trị"`:
+
+```rust
+#[slash(name = "hello", description = "Say hello",
+        name_localizations = "vi=xin-chao",
+        description_localizations = "vi=Nói lời chào; en-GB=Say hello")]
+async fn hello(ctx: Context,
+    #[param(describe = "Who", description_localizations = "vi=Người được chào",
+            choices = ["world", "team"])]
+    who: String) -> Result<()> { /* ... */ }
+```
+
+Áp dụng được cho `#[slash]`, `#[hybrid]`, lệnh trong cog,
+`#[context_menu(name_localizations = "...")]` và group
+(`SlashCommandGroup::name_localized("vi", ...)`).
+
+**Tham số kiểu enum** không cần derive — chỉ cần enum thường, một
+`impl FromStr`, và choices trong attribute:
+
+```rust
+enum Fruit { Apple, Banana }
+impl std::str::FromStr for Fruit { /* "apple" → Apple, "banana" → Banana */ }
+
+#[slash(description = "Pick a fruit")]
+async fn choose(ctx: Context,
+    #[param(choices = [("Apple", "apple"), ("Banana", "banana")])]
+    fruit: Fruit) -> Result<()> { /* fruit là Fruit thật */ }
+```
+
+Discord hiển thị danh sách lựa chọn như choices thường; giá trị
+ngoài danh sách bị framework chặn, còn `FromStr` chịu trách nhiệm
+chuyển chuỗi thành enum. `Option<Fruit>` cũng dùng được.
+
+**Bản địa hoá tên lựa chọn** bằng `choice_localizations` trên cùng
+tham số, cú pháp `"locale:Nhãn=Text; ..."` (nhãn phải khớp một
+choice đã khai):
+
+```rust
+#[param(choices = [("Apple", "apple"), ("Banana", "banana")],
+        choice_localizations = "vi:Apple=Táo; vi:Banana=Chuối")]
+```
+
+Áp dụng cho cả ba loại choices (String/i32/f64). Mọi chuỗi
+localization trong framework được kiểm tra ngay lúc biên dịch:
+sai định dạng, mã locale lạ (ví dụ gõ `vn` thay vì `vi`) hay trùng
+locale đều là lỗi biên dịch, không còn bị bỏ qua im lặng rồi lộ
+thành lỗi 400 khi sync. Vì `;` là ký tự phân tách nên giá trị
+localization không chứa được `;`.
+
+## Prefix động & max_concurrency
+
+**Prefix động** (thay cho danh sách prefix tĩnh, mention prefix
+vẫn giữ nguyên nếu bật):
+
+```rust
+let mut bot = Bot::new("!").dynamic_prefix(|message| async move {
+    if message.guild_id.map(|g| g.get()) == Some(123) {
+        vec!["?".to_string()]          // guild này chỉ dùng "?"
+    } else {
+        vec!["!".to_string(), "~".to_string()]
+    }
+});
+```
+
+Closure tự giữ state của nó (ví dụ map prefix theo guild); trả
+danh sách rỗng để tắt lệnh prefix cho tin nhắn đó.
+
+**Giới hạn chạy đồng thời** cho từng lệnh, qua attribute hoặc
+builder `.max_concurrency(...)`:
+
+```rust
+#[command(name = "slow", max_concurrency = 1)]            // 1 lần / user, vượt là lỗi
+#[slash(max_concurrency = 1, per = "global", wait = true)] // 1 lần toàn cục, xếp hàng chờ
+```
+
+`per` nhận `"user"` (mặc định), `"guild"` (DM thì tính theo user),
+`"channel"`, `"global"`. Mặc định `wait = false`: lần gọi vượt
+giới hạn nhận `Error::MaxConcurrency` trong error handler; đặt
+`wait = true` để xếp hàng.
+
+Thứ tự thực thi khớp discord.py: checks → lấy permit → đọc tham
+số/cooldown → before hooks → callback → nhả permit → after hooks.
+Nhờ vậy lần gọi bị từ chối fail-fast **không** bị trừ cooldown, và
+before hooks không chạy cho lần gọi bị từ chối. Giới hạn áp dụng
+giống nhau ở mọi đường chạy (dispatcher của Bot lẫn `invoke()` gọi
+trực tiếp); hai nửa của lệnh hybrid **dùng chung một limiter** nên
+giới hạn tính gộp cả prefix và slash. Riêng slash với `wait = true`:
+nếu bucket đang bận, framework tự `defer` interaction trước khi xếp
+hàng để không vượt cửa sổ phản hồi 3 giây của Discord. Bucket rảnh
+được dọn khỏi bảng semaphore khi permit cuối được nhả. `max_concurrency = 0`
+là lỗi biên dịch.

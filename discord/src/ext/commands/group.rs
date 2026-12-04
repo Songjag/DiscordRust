@@ -71,6 +71,12 @@ impl CommandGroup {
         }
     }
 
+    pub(crate) fn share_hybrid_limiters(&mut self, pool: &super::concurrency::HybridLimiters) {
+        for command in self.commands.values_mut() {
+            pool.share(&command.max_concurrency, &mut command.concurrency_limiter);
+        }
+    }
+
     /// Remove a sub-command by name.
     pub fn remove_command(&mut self, name: &str) -> Option<Command> {
         if let Some(cmd) = self.commands.remove(name) {

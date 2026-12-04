@@ -178,6 +178,7 @@ pub struct Bot {
     registry: Arc<RwLock<Registry>>,
     tree: CommandTree,
     hybrid_cooldowns: super::cooldown::HybridCooldowns,
+    hybrid_limiters: super::concurrency::HybridLimiters,
     cogs: HashMap<String, Arc<dyn Cog>>,
     registering_cog: Option<Arc<str>>,
     committed_registry: Option<Arc<RwLock<Registry>>>,
@@ -255,6 +256,7 @@ impl Bot {
             registry: Arc::new(RwLock::new(Registry::new())),
             tree: CommandTree::new(),
             hybrid_cooldowns: super::cooldown::HybridCooldowns::default(),
+            hybrid_limiters: super::concurrency::HybridLimiters::default(),
             cogs: HashMap::new(),
             registering_cog: None,
             committed_registry: None,
@@ -521,6 +523,8 @@ impl Bot {
     /// registered.
     pub async fn add_command(&self, mut cmd: Command) -> Result<()> {
         self.hybrid_cooldowns.share(&mut cmd.cooldown);
+        self.hybrid_limiters
+            .share(&cmd.max_concurrency, &mut cmd.concurrency_limiter);
         let mut registry = self.registry.write().await;
         if let Some(owner) = &self.registering_cog {
             let keys: Vec<_> = cmd
@@ -619,6 +623,7 @@ impl Bot {
     /// Register a prefix command group.
     pub async fn add_group(&self, mut group: CommandGroup) -> Result<()> {
         group.share_hybrid_cooldowns(&self.hybrid_cooldowns);
+        group.share_hybrid_limiters(&self.hybrid_limiters);
         let mut registry = self.registry.write().await;
         if let Some(owner) = &self.registering_cog {
             let keys: Vec<_> = group
@@ -644,6 +649,8 @@ impl Bot {
     /// Register a slash command. Synced to Discord when the bot connects.
     pub fn add_slash(&mut self, mut cmd: SlashCommand) -> Result<()> {
         self.hybrid_cooldowns.share(&mut cmd.cooldown);
+        self.hybrid_limiters
+            .share(&cmd.max_concurrency, &mut cmd.concurrency_limiter);
         self.tree.add_command(cmd)
     }
 
@@ -653,6 +660,7 @@ impl Bot {
         mut group: crate::app_commands::SlashCommandGroup,
     ) -> Result<()> {
         group.share_hybrid_cooldowns(&self.hybrid_cooldowns);
+        group.share_hybrid_limiters(&self.hybrid_limiters);
         self.tree.add_group(group)
     }
 
@@ -1135,30 +1143,23 @@ impl Dispatcher {
         }
     }
 
-    async fn sync_slash(&self, ctx: &serenity::client::Context) {
-        let plan = match self.tree.sync_plan(self.guild_sync) {
-            Ok(plan) => plan,
+    /// Sync application commands; returns whether every scope was
+    /// written, so the caller can retry after a failure instead of
+    /// treating the sync as done.
+    async fn sync_slash(&self, ctx: &serenity::client::Context) -> bool {
+        let http = crate::http::Http::new(Arc::clone(&ctx.http));
+        match self.tree.sync_all(&http, self.guild_sync).await {
+            Ok(written) => {
+                for (target, count) in written {
+                    let scope =
+                        target.map_or_else(|| "toàn cục".to_owned(), |id| format!("guild {id}"));
+                    eprintln!("🔄 Đã sync {count} application command ({scope})");
+                }
+                true
+            }
             Err(error) => {
                 eprintln!("⚠️ Không đồng bộ application command: {error}");
-                return;
-            }
-        };
-        for (target, definitions) in plan {
-            let count = definitions.len();
-            let result = match target {
-                Some(guild) => guild.set_commands(&ctx.http, definitions).await,
-                None => {
-                    serenity::model::application::Command::set_global_commands(
-                        &ctx.http,
-                        definitions,
-                    )
-                    .await
-                }
-            };
-            let scope = target.map_or_else(|| "toàn cục".to_owned(), |id| format!("guild {id}"));
-            match result {
-                Ok(_) => eprintln!("🔄 Đã sync {count} application command ({scope})"),
-                Err(error) => eprintln!("⚠️ Sync application command thất bại ({scope}): {error}"),
+                false
             }
         }
     }
@@ -1219,6 +1220,26 @@ impl Dispatcher {
             }
         }
 
+        // Concurrency permit, in discord.py's order (checks → permit
+        // → parsing → cooldown → before hooks → callback): a fail-fast
+        // rejection never consumes a cooldown use, and before hooks
+        // never run for an invocation rejected up front.
+        let _permit = match cmd.acquire_permit(&cmd_ctx).await {
+            Ok(permit) => permit,
+            Err(err) => {
+                Self::handle_command_error(
+                    &self.on_error,
+                    &cmd.cog_error,
+                    &cmd.error_handler,
+                    cmd_ctx,
+                    err,
+                    &invoked_with,
+                )
+                .await;
+                return;
+            }
+        };
+
         let prepared = match (cmd.prepare)(cmd_ctx.clone()).await {
             Ok(prepared) => prepared,
             Err(err) => {
@@ -1234,6 +1255,21 @@ impl Dispatcher {
                 return;
             }
         };
+
+        // Cooldown after parsing, before any before_invoke hook
+        // (discord.py order), so a rejected invocation runs no hooks.
+        if let Err(err) = cmd.consume_cooldown(&cmd_ctx).await {
+            Self::handle_command_error(
+                &self.on_error,
+                &cmd.cog_error,
+                &cmd.error_handler,
+                cmd_ctx,
+                err,
+                &invoked_with,
+            )
+            .await;
+            return;
+        }
 
         // Global before_invoke
         if let Some(before) = &self.before_invoke {
@@ -1267,20 +1303,9 @@ impl Dispatcher {
             }
         }
 
-        // Consume cooldown only when the handler is about to run.
-        if let Err(err) = cmd.consume_cooldown(&cmd_ctx).await {
-            Self::handle_command_error(
-                &self.on_error,
-                &cmd.cog_error,
-                &cmd.error_handler,
-                cmd_ctx,
-                err,
-                &invoked_with,
-            )
-            .await;
-            return;
-        }
         let result = prepared.await;
+        // Release the permit before after hooks, like discord.py.
+        drop(_permit);
 
         // Cog after_invoke
         if let Some(cog_after) = &cmd.cog_after_invoke {
@@ -1379,6 +1404,50 @@ impl Dispatcher {
             return false;
         }
 
+        // Concurrency permit, in discord.py's order (checks →
+        // permit → cooldown → before hooks → callback). With
+        // wait = true the helper defers the interaction before
+        // queueing, so a long wait cannot pass the 3-second window.
+        let _permit = match cmd.acquire_permit(&cmd_ctx).await {
+            Ok(permit) => permit,
+            Err(err) => {
+                Self::handle_slash_error(
+                    &self.on_error,
+                    &cmd.cog_error,
+                    &cmd.error_handler,
+                    cmd_ctx,
+                    err,
+                    &name,
+                )
+                .await;
+                return false;
+            }
+        };
+
+        // Cooldown before any before_invoke hook (discord.py order),
+        // so a rejected invocation runs no hooks.
+        if let Some(cd) = &cmd.cooldown {
+            if let Err(err) = cd
+                .check(
+                    cmd_ctx.author().id,
+                    cmd_ctx.channel_id(),
+                    cmd_ctx.guild_id(),
+                )
+                .await
+            {
+                Self::handle_slash_error(
+                    &self.on_error,
+                    &cmd.cog_error,
+                    &cmd.error_handler,
+                    cmd_ctx,
+                    err,
+                    &name,
+                )
+                .await;
+                return false;
+            }
+        }
+
         // Global before_invoke
         if let Some(before) = &self.before_invoke {
             if let Err(err) = before(cmd_ctx.clone()).await {
@@ -1411,30 +1480,10 @@ impl Dispatcher {
             }
         }
 
-        // Consume cooldown only when the handler is about to run.
-        if let Some(cd) = &cmd.cooldown {
-            if let Err(err) = cd
-                .check(
-                    cmd_ctx.author().id,
-                    cmd_ctx.channel_id(),
-                    cmd_ctx.guild_id(),
-                )
-                .await
-            {
-                Self::handle_slash_error(
-                    &self.on_error,
-                    &cmd.cog_error,
-                    &cmd.error_handler,
-                    cmd_ctx,
-                    err,
-                    &name,
-                )
-                .await;
-                return false;
-            }
-        }
         // Execute command
         let result = (cmd.callback)(cmd_ctx.clone()).await;
+        // Release the permit before after hooks, like discord.py.
+        drop(_permit);
 
         // Cog after_invoke
         if let Some(cog_after) = &cmd.cog_after_invoke {
@@ -1546,8 +1595,10 @@ impl serenity::client::EventHandler for Dispatcher {
             ready.user.name, self.prefix, ctx.shard_id
         );
 
-        if !self.synced.swap(true, Ordering::SeqCst) {
-            self.sync_slash(&ctx).await;
+        // Mark as synced only after a successful sync, so a failed
+        // attempt is retried on the next reconnect.
+        if !self.synced.load(Ordering::SeqCst) && self.sync_slash(&ctx).await {
+            self.synced.store(true, Ordering::SeqCst);
         }
         for task in &self.tasks {
             task.ready(state.clone(), self.task_signal.clone()).await;
@@ -2392,6 +2443,87 @@ mod tests {
             tasks: Vec::new(),
             task_signal: tokio::sync::watch::channel(false).1,
         }
+    }
+
+    #[tokio::test]
+    async fn dispatcher_enforces_max_concurrency_for_prefix_commands() {
+        use crate::ext::commands::MaxConcurrency;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let entries = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let command = Command::builder(
+            "slow",
+            Arc::new({
+                let entries = entries.clone();
+                let started = started.clone();
+                let release = release.clone();
+                move |_ctx| {
+                    let entries = entries.clone();
+                    let started = started.clone();
+                    let release = release.clone();
+                    Box::pin(async move {
+                        entries.fetch_add(1, AtomicOrdering::SeqCst);
+                        started.notify_one();
+                        release.notified().await;
+                        Ok(())
+                    })
+                }
+            }),
+        )
+        .max_concurrency(MaxConcurrency::new(1))
+        .build();
+
+        let errors: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut dispatcher = dispatcher("!", false);
+        dispatcher.on_error = Some(Arc::new({
+            let errors = errors.clone();
+            move |_ctx, err| {
+                let errors = errors.clone();
+                Box::pin(async move {
+                    errors.lock().unwrap().push(err.to_string());
+                    Ok(())
+                })
+            }
+        }));
+        let dispatcher = Arc::new(dispatcher);
+
+        // First invocation enters the callback and holds the only slot.
+        let first = tokio::spawn({
+            let dispatcher = dispatcher.clone();
+            let command = command.clone();
+            async move {
+                dispatcher
+                    .invoke_prefix_command(command, prefix_context(""))
+                    .await
+            }
+        });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            started.notified(),
+        )
+        .await
+        .expect("first invocation should reach the callback");
+
+        // Second invocation (same author, same bucket) is rejected
+        // fail-fast by the dispatcher and never reaches the callback.
+        dispatcher
+            .invoke_prefix_command(command.clone(), prefix_context(""))
+            .await;
+        assert_eq!(entries.load(AtomicOrdering::SeqCst), 1);
+        let recorded = errors.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|err| err.contains("concurrent")),
+            "expected a MaxConcurrency error, got {recorded:?}"
+        );
+
+        release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), first)
+            .await
+            .expect("first invocation should finish")
+            .unwrap();
     }
 
     fn prefix_context(args: &str) -> Context {

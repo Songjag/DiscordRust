@@ -22,4 +22,4 @@ pub use context::AppCommandContext;
 pub use errors::{AppCommandError, AppCommandResult};
 pub use group::SlashCommandGroup;
 pub use transformer::Transformer;
-pub use tree::CommandTree;
+pub use tree::{CommandScope, CommandTree};

@@ -24,6 +24,15 @@ impl Http {
         Self { inner }
     }
 
+    /// Create a standalone HTTP client from a bot token, for
+    /// maintenance tools and scripts that do not open a gateway
+    /// connection (for example the `clear_commands` example).
+    pub fn from_token(token: impl AsRef<str>) -> Self {
+        Self {
+            inner: Arc::new(SerenityHttp::new(token.as_ref())),
+        }
+    }
+
     /// Access the underlying Serenity HTTP client for operations not yet
     /// wrapped here.
     #[inline]

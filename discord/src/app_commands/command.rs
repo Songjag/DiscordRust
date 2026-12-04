@@ -129,25 +129,52 @@ impl SlashCommand {
         options.into_iter().map(SlashParameter::create_option).collect()
     }
 
+    /// Acquire this command's concurrency permit, if it has a
+    /// `max_concurrency` spec. Shared by [`SlashCommand::invoke`] and
+    /// the bot dispatcher. When the bucket is full and the spec queues
+    /// (`wait = true`), the interaction is deferred first: the wait
+    /// may exceed Discord's 3-second response window, and an
+    /// undeferred wait would surface as "the application did not
+    /// respond".
+    pub(crate) async fn acquire_permit(
+        &self,
+        ctx: &Context,
+    ) -> Result<Option<crate::ext::commands::concurrency::ConcurrencyPermit>> {
+        let Some(spec) = &self.max_concurrency else {
+            return Ok(None);
+        };
+        let (author, guild, channel) = (ctx.author().id, ctx.guild_id(), ctx.channel_id());
+        match self.concurrency_limiter.try_acquire(spec, author, guild, channel) {
+            Ok(permit) => Ok(Some(permit)),
+            Err(error) => {
+                if !spec.wait {
+                    return Err(error);
+                }
+                // Best-effort: a failed defer must not lose the slot.
+                let _ = ctx.defer().await;
+                let permit = self
+                    .concurrency_limiter
+                    .acquire(spec, author, guild, channel)
+                    .await?;
+                Ok(Some(permit))
+            }
+        }
+    }
+
     /// Invoke the command, running checks first.
     pub async fn invoke(&self, ctx: Context) -> Result<()> {
         for check in &self.checks {
             check.run(&ctx).await?;
         }
         self.validate_options(&ctx)?;
+        // discord.py order: checks → permit → cooldown → callback, so
+        // a fail-fast rejection never consumes a cooldown use.
+        let _permit = self.acquire_permit(&ctx).await?;
         if let Some(cooldown) = &self.cooldown {
             cooldown
                 .check(ctx.author().id, ctx.channel_id(), ctx.guild_id())
                 .await?;
         }
-        let _permit = match &self.max_concurrency {
-            Some(spec) => Some(
-                self.concurrency_limiter
-                    .acquire(spec, ctx.author().id, ctx.guild_id(), ctx.channel_id())
-                    .await?,
-            ),
-            None => None,
-        };
         (self.callback)(ctx).await
     }
 }

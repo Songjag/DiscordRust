@@ -23,9 +23,10 @@ pub enum SlashOptionKind {
 
 #[derive(Clone, Debug)]
 enum StaticChoice {
-    String(String, String),
-    Integer(String, i32),
-    Number(String, f64),
+    /// (label, value, localized labels by locale)
+    String(String, String, Vec<(String, String)>),
+    Integer(String, i32, Vec<(String, String)>),
+    Number(String, f64, Vec<(String, String)>),
 }
 
 /// A parameter generated from a `#[slash]` signature.
@@ -93,20 +94,48 @@ impl SlashParameter {
 
     /// Add a static String choice (normally validated by `#[param(choices = ...)]`).
     pub fn string_choice(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
-        self.choices.push(StaticChoice::String(label.into(), value.into()));
+        self.choices
+            .push(StaticChoice::String(label.into(), value.into(), Vec::new()));
         self
     }
 
     /// Static integer choices are restricted to i32 by Serenity's registration builder.
     /// The slash argument itself and integer autocomplete still support i64.
     pub fn int_choice(mut self, label: impl Into<String>, value: i32) -> Self {
-        self.choices.push(StaticChoice::Integer(label.into(), value));
+        self.choices
+            .push(StaticChoice::Integer(label.into(), value, Vec::new()));
         self
     }
 
     /// Add a static Number choice (normally validated by `#[param(choices = ...)]`).
     pub fn number_choice(mut self, label: impl Into<String>, value: f64) -> Self {
-        self.choices.push(StaticChoice::Number(label.into(), value));
+        self.choices
+            .push(StaticChoice::Number(label.into(), value, Vec::new()));
+        self
+    }
+
+    /// Attach a localized label to an already-added choice, matched by
+    /// its default-locale label (normally macro-generated from
+    /// `#[param(choice_localizations = "...")]`, which validates the
+    /// label). An unmatched label is ignored.
+    pub fn choice_localized(
+        mut self,
+        label: impl Into<String>,
+        locale: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        let label = label.into();
+        for choice in &mut self.choices {
+            let (existing, locales) = match choice {
+                StaticChoice::String(existing, _, locales)
+                | StaticChoice::Integer(existing, _, locales)
+                | StaticChoice::Number(existing, _, locales) => (existing, locales),
+            };
+            if *existing == label {
+                locales.push((locale.into(), name.into()));
+                break;
+            }
+        }
         self
     }
 
@@ -158,9 +187,21 @@ impl SlashParameter {
         }
         for choice in &self.choices {
             option = match choice {
-                StaticChoice::String(label, value) => option.add_string_choice(label, value),
-                StaticChoice::Integer(label, value) => option.add_int_choice(label, *value),
-                StaticChoice::Number(label, value) => option.add_number_choice(label, *value),
+                StaticChoice::String(label, value, locales) if locales.is_empty() => {
+                    option.add_string_choice(label, value)
+                }
+                StaticChoice::String(label, value, locales) => option
+                    .add_string_choice_localized(label, value, locales.iter().cloned()),
+                StaticChoice::Integer(label, value, locales) if locales.is_empty() => {
+                    option.add_int_choice(label, *value)
+                }
+                StaticChoice::Integer(label, value, locales) => option
+                    .add_int_choice_localized(label, *value, locales.iter().cloned()),
+                StaticChoice::Number(label, value, locales) if locales.is_empty() => {
+                    option.add_number_choice(label, *value)
+                }
+                StaticChoice::Number(label, value, locales) => option
+                    .add_number_choice_localized(label, *value, locales.iter().cloned()),
             };
         }
         option
@@ -181,9 +222,9 @@ impl SlashParameter {
         };
         if !self.choices.is_empty()
             && !self.choices.iter().any(|choice| match (choice, value) {
-                (StaticChoice::String(_, expected), Value::String(actual)) => expected == actual,
-                (StaticChoice::Integer(_, expected), Value::Integer(actual)) => i64::from(*expected) == *actual,
-                (StaticChoice::Number(_, expected), Value::Number(actual)) => expected == actual,
+                (StaticChoice::String(_, expected, ..), Value::String(actual)) => expected == actual,
+                (StaticChoice::Integer(_, expected, ..), Value::Integer(actual)) => i64::from(*expected) == *actual,
+                (StaticChoice::Number(_, expected, ..), Value::Number(actual)) => expected == actual,
                 _ => false,
             })
         {
