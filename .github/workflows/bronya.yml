@@ -106,11 +106,11 @@ jobs:
                   "apiKey": "{env:NVIDIA_API_KEY}"
                 },
                 "models": {
-                  "z-ai/glm-5.3-flash": { "name": "GLM 5.3 Flash" }
+                  "poolside/laguna-xs-2.1": { "name": "Laguna XS 2.1" }
                 }
               }
             },
-            "model": "nvidia/z-ai/glm-5.3-flash"
+            "model": "nvidia/poolside/laguna-xs-2.1"
           }
           EOF
           opencode --version
