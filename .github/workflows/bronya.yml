@@ -85,11 +85,11 @@ jobs:
                   "apiKey": "{env:NVIDIA_API_KEY}"
                 },
                 "models": {
-                  "qwen/qwen2.5-coder-32b-instruct": { "name": "Qwen2.5 Coder 32B Instruct" }
+                  "z-ai/glm-5.3-flash": { "name": "GLM 5.3 Flash" }
                 }
               }
             },
-            "model": "nvidia/qwen/qwen2.5-coder-32b-instruct"
+            "model": "nvidia/z-ai/glm-5.3-flash"
           }
           EOF
           opencode --version
