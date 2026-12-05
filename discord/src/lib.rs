@@ -56,6 +56,8 @@
 //! | `discord.ui.Select`           | [`ui::Select`]                      |
 //! | `discord.ui.Modal`            | [`ui::Modal`]                       |
 //!
+#![warn(missing_docs)]
+
 #[cfg(test)]
 extern crate self as discord;
 
@@ -74,8 +76,8 @@ pub mod voice;
 pub mod webhook;
 
 /// Low-level escape hatches for advanced integrations.
-pub use serenity;
-pub use songbird;
+#[allow(missing_docs)]
+pub use {serenity, songbird};
 
 /// Read an environment variable, returning a clear error if missing.
 ///

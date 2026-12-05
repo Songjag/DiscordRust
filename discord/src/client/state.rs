@@ -31,6 +31,7 @@ pub struct BotState {
 }
 
 impl BotState {
+    /// Create a new bot state.
     pub(crate) fn new(http: Http, cache: Cache, owner_ids: Vec<UserId>) -> Self {
         Self {
             http,
@@ -76,6 +77,7 @@ impl BotState {
 }
 
 #[cfg(test)]
+#[allow(missing_docs)]
 mod tests {
     use super::*;
 

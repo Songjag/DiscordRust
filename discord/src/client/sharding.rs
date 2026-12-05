@@ -33,22 +33,32 @@ pub fn shard_for_guild(guild_id: GuildId, total_shards: u32) -> Result<u32> {
     Ok(((guild_id.get() >> 22) % u64::from(total_shards)) as u32)
 }
 
+/// Sharding configuration for the bot.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ShardConfig {
+    /// Enable automatic sharding based on guild count.
     pub auto: bool,
+    /// Total number of shards for the bot.
     pub count: Option<u32>,
+    /// Specific shard ID for this process.
     pub id: Option<u32>,
 }
 
+/// How the bot should start sharding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShardStart {
+    /// Run a single shard.
     Single,
+    /// Let Discord determine the appropriate shard count.
     Auto,
+    /// Run all shards (useful for testing).
     All(u32),
+    /// Run a specific shard among the total.
     One { id: u32, total: u32 },
 }
 
 impl ShardConfig {
+    /// Validate the sharding configuration and determine the start mode.
     pub fn validate(self) -> Result<ShardStart> {
         if self.count == Some(0) {
             return Err(Error::other("shard_count must be at least 1"));
@@ -73,6 +83,7 @@ impl ShardConfig {
 }
 
 impl ShardStart {
+    /// Start the shard(s) using the given Serenity client.
     pub async fn run(self, client: &mut serenity::Client) -> Result<()> {
         let result = match self {
             Self::Single => client.start().await,
@@ -84,6 +95,7 @@ impl ShardStart {
     }
 }
 
+/// Inspect the shards currently running in a Serenity client.
 pub(crate) async fn inspect(manager: &serenity::gateway::ShardManager) -> ShardInfo {
     let mut shard_ids: Vec<_> = manager
         .shards_instantiated()
@@ -96,6 +108,7 @@ pub(crate) async fn inspect(manager: &serenity::gateway::ShardManager) -> ShardI
 }
 
 #[cfg(test)]
+#[allow(missing_docs)]
 mod tests {
     use super::*;
 
