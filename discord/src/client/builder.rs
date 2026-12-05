@@ -1,4 +1,4 @@
-//! Builder for [`Client`] and [`Bot`].
+//! Builder for [`super::core::Client`] and [`super::super::ext::commands::Bot`].
 //!
 //! The builder pattern lets users configure the bot before connecting, keeping
 //! the constructor ergonomic while allowing optional fields.

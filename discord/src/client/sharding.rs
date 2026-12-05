@@ -12,6 +12,7 @@ use crate::{
 /// are deliberately not included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShardInfo {
+    /// The shard IDs currently running in this process.
     pub shard_ids: Vec<u32>,
 }
 
