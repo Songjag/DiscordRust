@@ -1,7 +1,7 @@
 //! Per-command concurrent-invocation limits — discord.py's
 //! `max_concurrency`.
 //!
-//! A command with a [`MaxConcurrency`] spec owns a [`ConcurrencyLimiter`]:
+//! A command with a [`MaxConcurrency`] spec owns a per-bucket limiter:
 //! invocations acquire a permit keyed by the spec's scope before the
 //! callback runs and release it when the callback finishes (including
 //! on error). With `wait = false` an invocation over the limit fails

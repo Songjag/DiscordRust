@@ -55,7 +55,7 @@
 //! | `discord.ui.Button`           | [`ui::Button`]                      |
 //! | `discord.ui.Select`           | [`ui::Select`]                      |
 //! | `discord.ui.Modal`            | [`ui::Modal`]                       |
-
+//!
 #[cfg(test)]
 extern crate self as discord;
 
@@ -86,3 +86,4 @@ pub fn env(name: &str) -> crate::error::Result<String> {
     std::env::var(name)
         .map_err(|_| crate::error::Error::other(format!("environment variable '{name}' not set")))
 }
+

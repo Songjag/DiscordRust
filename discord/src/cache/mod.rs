@@ -31,7 +31,7 @@ impl Cache {
 
     // ── Common lookups ────────────────────────────────────────────────────────
 
-    /// Look up a [`Guild`] by ID.
+    /// Look up a [`crate::model::Guild`] by ID.
     ///
     /// Returns a reference into the cache. The cache lock is held for the
     /// lifetime of the returned `GuildRef`.

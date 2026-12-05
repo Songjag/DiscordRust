@@ -1,7 +1,7 @@
 //! Structured error hierarchy for the discord framework.
 //!
 //! Errors are organized by origin:
-//! - [`Error`] is the top-level framework error.
+//! - [`enum@Error`] is the top-level framework error.
 //! - [`CommandError`] covers command execution failures.
 //! - [`CheckError`] covers failed permission/predicate checks.
 //! - [`CooldownError`] exposes retry timing.
@@ -16,6 +16,7 @@ use thiserror::Error;
 /// Top-level framework error.
 #[derive(Debug, Error, Clone)]
 pub enum Error {
+    /// A gateway event wait timed out.
     #[error("timed out waiting for a gateway event")]
     WaitTimeout,
 
@@ -80,28 +81,42 @@ impl From<std::io::Error> for Error {
 pub enum CommandError {
     /// The command name was not found in the registry.
     #[error("unknown command: {name}")]
-    NotFound { name: String },
+    NotFound {
+        /// The command name that was not found.
+        name: String,
+    },
 
     /// The command requires a guild context but was invoked in DMs.
     #[error("command '{name}' can only be used in a guild")]
-    GuildOnly { name: String },
+    GuildOnly {
+        /// The command name that requires a guild context.
+        name: String,
+    },
 
     /// The command requires a DM context but was invoked in a guild.
     #[error("command '{name}' can only be used in DMs")]
-    DmOnly { name: String },
+    DmOnly {
+        /// The command name that requires a DM context.
+        name: String,
+    },
 
     /// The command was invoked with the wrong number of arguments.
     #[error("command '{name}' expected {expected} argument(s), got {got}")]
     BadArgCount {
+        /// The command name with the wrong argument count.
         name: String,
+        /// The expected number of arguments.
         expected: usize,
+        /// The actual number of arguments received.
         got: usize,
     },
 
     /// A user-supplied error from inside command logic.
     #[error("command '{name}' failed: {source}")]
     Execution {
+        /// The command name that failed.
         name: String,
+        /// The underlying error from user code.
         #[source]
         source: Arc<dyn std::error::Error + Send + Sync>,
     },
@@ -129,15 +144,24 @@ pub enum CheckError {
 
     /// The invoking user lacks a required Discord permission.
     #[error("missing permission: {permission}")]
-    MissingPermission { permission: String },
+    MissingPermission {
+        /// The permission that is missing.
+        permission: String,
+    },
 
     /// A custom check returned false.
     #[error("check failed: {reason}")]
-    Custom { reason: String },
+    Custom {
+        /// The reason for the check failure.
+        reason: String,
+    },
 
     /// The bot itself lacks a required permission.
     #[error("bot missing permission: {permission}")]
-    BotMissingPermission { permission: String },
+    BotMissingPermission {
+        /// The permission that the bot lacks.
+        permission: String,
+    },
 }
 
 /// A rate-limit / cooldown is active on this command.
@@ -164,19 +188,27 @@ pub enum ConversionError {
     /// Could not parse the value into the expected type.
     #[error("cannot convert '{input}' to {target_type}: {reason}")]
     ParseFailed {
+        /// The input string that failed to parse.
         input: String,
+        /// The target type that was expected.
         target_type: &'static str,
+        /// The reason why parsing failed.
         reason: String,
     },
 
     /// The input was missing entirely when a value was required.
     #[error("missing required argument for {target_type}")]
-    MissingArgument { target_type: &'static str },
+    MissingArgument {
+        /// The target type that was expected.
+        target_type: &'static str,
+    },
 
     /// A Discord entity (user, channel, role…) could not be resolved.
     #[error("could not resolve {entity_type} from '{input}'")]
     EntityNotFound {
+        /// The type of entity that could not be resolved.
         entity_type: &'static str,
+        /// The input string that failed to resolve to an entity.
         input: String,
     },
 }
@@ -186,19 +218,31 @@ pub enum ConversionError {
 pub enum RegistrationError {
     /// A command with this name already exists in the registry.
     #[error("duplicate command name: '{name}'")]
-    DuplicateCommand { name: String },
+    DuplicateCommand {
+        /// The command name that already exists.
+        name: String,
+    },
 
     /// A cog with this name is already loaded.
     #[error("cog already loaded: '{name}'")]
-    DuplicateCog { name: String },
+    DuplicateCog {
+        /// The cog name that is already loaded.
+        name: String,
+    },
 
     /// Attempt to unload a cog that is not loaded.
     #[error("cog not found: '{name}'")]
-    CogNotFound { name: String },
+    CogNotFound {
+        /// The cog name that was not found.
+        name: String,
+    },
 
     /// The command tree sync with Discord failed.
     #[error("failed to sync command tree: {reason}")]
-    SyncFailed { reason: String },
+    SyncFailed {
+        /// The reason why the sync failed.
+        reason: String,
+    },
 }
 
 /// A wrapper around Serenity's error type so callers don't need to import Serenity directly.
