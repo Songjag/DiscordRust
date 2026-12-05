@@ -84,10 +84,34 @@ impl ShardConfig {
 
 impl ShardStart {
     /// Start the shard(s) using the given Serenity client.
-    pub async fn run(self, client: &mut serenity::Client) -> Result<()> {
+    pub async fn run(
+        self,
+        client: &mut serenity::Client,
+        telemetry: &super::telemetry::GatewayTelemetry,
+    ) -> Result<()> {
+        // Observe actual gateway data once per run, before any IDENTIFY. Auto
+        // sharding reuses this response instead of fetching /gateway/bot twice.
+        let recommended = match client.http.get_bot_gateway().await {
+            Ok(info) => {
+                telemetry
+                    .record_session(&info.session_start_limit, std::time::SystemTime::now())
+                    .await;
+                Some(info.shards)
+            }
+            Err(error) if self == Self::Auto => return Err(ApiError(error).into()),
+            Err(error) => {
+                eprintln!("[gateway] startup session limits unavailable: {error}");
+                None
+            }
+        };
         let result = match self {
             Self::Single => client.start().await,
-            Self::Auto => client.start_autosharded().await,
+            Self::Auto => {
+                let total = recommended
+                    .filter(|total| *total > 0)
+                    .ok_or_else(|| Error::other("gateway returned no recommended shards"))?;
+                client.start_shards(total).await
+            }
             Self::All(total) => client.start_shards(total).await,
             Self::One { id, total } => client.start_shard(id, total).await,
         };

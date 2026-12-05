@@ -1,13 +1,25 @@
 # Changelog
 
 Notable changes are grouped here from the implementation and verification history
-in FIXES.md (Đợt 1–9). Version 0.1.0 is being prepared; no release date is set.
+in FIXES.md (Đợt 1–10). Version 0.1.0 is being prepared; no release date is set.
 
 ## [Unreleased]
 
 ### Added
 
-- No changes beyond the 0.1.0 preparation described below.
+- Part 14: fixed-time task lists with IANA time zones (`times`/`timezone`),
+  explicit DST handling, schedule previews, and the `!task-times` demo.
+- Part 14: `discord::utils` lookup, markdown/mention escaping, snowflake/time
+  conversion, timestamp formatting and UTC delay helpers, with `!utils-demo`.
+- Part 14: regex-based dynamic component handlers with owned captures and
+  deterministic registration priority; Components V2 layout/display builders,
+  file attachments and public channel sending; `!dynamic-demo`/`!components-v2`.
+- Part 14: owned reader audio sources sharing the guarded file FIFO, source
+  inspection, decoded per-speaker PCM receive with SSRC/user mapping and explicit
+  unknown identity, and `!stream-demo`/`!receive-demo` commands.
+- Part 14: optional per-shard heartbeat measurements and measured-shard average,
+  read-only startup session-limit snapshots on Bot/Client/BotState, and the
+  `!shard-stats` demo; auto sharding reuses the startup gateway response.
 
 ## [0.1.0]
 

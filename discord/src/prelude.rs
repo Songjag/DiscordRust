@@ -13,7 +13,7 @@
 pub use crate::error::{Error, Result};
 
 // ── Bot ───────────────────────────────────────────────────────────────────────
-pub use crate::client::{shard_for_guild, BotState, ShardInfo};
+pub use crate::client::{shard_for_guild, BotState, SessionStartLimit, ShardInfo, ShardLatency};
 pub use crate::ext::commands::Bot;
 pub use crate::ext::tasks::TaskLoop;
 

@@ -213,6 +213,7 @@ pub struct UiRuntime {
     /// Pending modal submissions indexed by their custom IDs.
     pub modals: ModalStore,
     persistent: Arc<RwLock<HashMap<String, ViewFactory>>>,
+    dynamic: Arc<RwLock<Vec<super::DynamicItem>>>,
 }
 
 impl std::fmt::Debug for UiRuntime {
@@ -222,6 +223,11 @@ impl std::fmt::Debug for UiRuntime {
 }
 
 impl UiRuntime {
+    /// Append a dynamic handler; the first matching registration wins after views.
+    pub async fn add_dynamic_item(&self, item: super::DynamicItem) {
+        self.dynamic.write().await.push(item);
+    }
+
     /// Re-register a stateless persistent view after a restart. Each message
     /// receives its own instance; state is never accidentally shared by users.
     pub async fn add_persistent_view<V: InteractiveView + Default>(&self) {
@@ -303,7 +309,7 @@ impl UiRuntime {
     }
 
     /// Dispatch a component using the unified Context. Returns false if no
-    /// live view or registered persistent factory owns the interaction.
+    /// live view, persistent factory or dynamic handler owns the interaction.
     pub async fn dispatch_component(
         &self,
         interaction: serenity::model::application::ComponentInteraction,
@@ -317,11 +323,15 @@ impl UiRuntime {
             view
         } else {
             let Some((name, _)) = persistent_custom_id(&interaction.data.custom_id) else {
-                return Ok(false);
+                return self
+                    .dispatch_dynamic(interaction, state, serenity_ctx)
+                    .await;
             };
             let factory = self.persistent.read().await.get(name).cloned();
             let Some(factory) = factory else {
-                return Ok(false);
+                return self
+                    .dispatch_dynamic(interaction, state, serenity_ctx)
+                    .await;
             };
             let registered = RegisteredView {
                 view: factory(),
@@ -356,6 +366,30 @@ impl UiRuntime {
         }
         let result = view.on_component(context.clone(), &custom_id, values).await;
         // Handlers that only mutate state or stop still need an acknowledgement.
+        let ack = context.defer_update().await;
+        result?;
+        ack?;
+        Ok(true)
+    }
+
+    async fn dispatch_dynamic(
+        &self,
+        interaction: serenity::model::application::ComponentInteraction,
+        state: Arc<crate::client::BotState>,
+        serenity_ctx: serenity::client::Context,
+    ) -> Result<bool> {
+        let matched =
+            super::dynamic::first_match(&self.dynamic.read().await, &interaction.data.custom_id);
+        let Some((item, captures)) = matched else {
+            return Ok(false);
+        };
+        let context = Context::new_component(
+            interaction,
+            state,
+            serenity_ctx,
+            Arc::new(ViewControl::new()),
+        );
+        let result = item.dispatch(context.clone(), captures).await;
         let ack = context.defer_update().await;
         result?;
         ack?;
@@ -425,6 +459,32 @@ pub fn component_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dynamic_registry_is_shared_and_preserves_registration_order() {
+        let runtime = UiRuntime::default();
+        let clone = runtime.clone();
+        runtime
+            .add_dynamic_item(
+                super::super::DynamicItem::new("item:(?<first>.+)", |_, _| async { Ok(()) })
+                    .unwrap(),
+            )
+            .await;
+        clone
+            .add_dynamic_item(
+                super::super::DynamicItem::new("item:(?<second>[0-9]+)", |_, _| async { Ok(()) })
+                    .unwrap(),
+            )
+            .await;
+        let (_, captures) =
+            super::super::dynamic::first_match(&clone.dynamic.read().await, "item:123").unwrap();
+        assert_eq!(captures.name("first"), Some("123"));
+        assert_eq!(captures.name("second"), None);
+        assert!(
+            super::super::dynamic::first_match(&runtime.dynamic.read().await, "other:123")
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn view_control_wait_returns_after_stop() {

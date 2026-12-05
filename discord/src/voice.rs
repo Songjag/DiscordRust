@@ -1,4 +1,7 @@
-//! Local-file voice playback with a guarded FIFO.
+//! File/reader voice playback with a guarded FIFO and opt-in PCM receive.
+
+mod receive;
+pub use receive::VoiceFrame;
 
 use crate::{
     error::{Error, Result},
@@ -11,6 +14,7 @@ use songbird::{
 };
 use std::{
     collections::VecDeque,
+    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
 };
@@ -21,6 +25,7 @@ use tokio::sync::Mutex;
 pub(crate) struct VoiceManager {
     pub(crate) songbird: Arc<Songbird>,
     queues: dashmap::DashMap<GuildId, Arc<Mutex<QueueState>>>,
+    receivers: dashmap::DashMap<GuildId, Arc<receive::Receiver>>,
 }
 
 impl VoiceManager {
@@ -28,6 +33,7 @@ impl VoiceManager {
         Arc::new(Self {
             songbird: Songbird::serenity(),
             queues: dashmap::DashMap::new(),
+            receivers: dashmap::DashMap::new(),
         })
     }
 }
@@ -39,18 +45,115 @@ impl std::ops::Deref for VoiceManager {
     }
 }
 
-#[derive(Debug)]
+/// Description of a queued or current source, without exposing its reader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceSource {
+    /// A local file path, opened lazily by Songbird.
+    File(PathBuf),
+    /// A reader identified by the caller's display label, not a filesystem path.
+    Stream(String),
+}
+
+impl VoiceSource {
+    fn path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::File(path) => Some(path),
+            Self::Stream(_) => None,
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::File(path) => path.display().to_string(),
+            Self::Stream(label) => label.clone(),
+        }
+    }
+}
+
+/// An owned, single-use audio input for [`VoiceCall::enqueue_source`].
+///
+/// A reader is consumed incrementally; the framework does not load it into a
+/// file or buffer the entire input. Dropping a queued source releases its reader.
+/// Probing/decoding errors are asynchronous and use the normal queue error path.
+///
+/// ```no_run
+/// use discord::{prelude::*, voice::AudioSource};
+/// async fn queue_stream(call: &VoiceCall, reader: impl std::io::Read + Send + Sync + 'static) -> Result<()> {
+///     call.enqueue_source(AudioSource::reader("live source", reader)).await?;
+///     Ok(())
+/// }
+/// ```
+pub struct AudioSource {
+    source: VoiceSource,
+    input: songbird::input::Input,
+}
+
+impl std::fmt::Debug for AudioSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AudioSource")
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AudioSource {
+    /// Create a local-file input; no file is opened until playback starts.
+    pub fn file(path: impl AsRef<Path>) -> Self {
+        let path = path.as_ref().to_path_buf();
+        Self {
+            source: VoiceSource::File(path.clone()),
+            input: songbird::input::File::new(path).into(),
+        }
+    }
+
+    /// Create a non-seekable encoded stream, for example a WAV or MP3 reader.
+    ///
+    /// `label` is only for inspection/logging. The reader must supply a format
+    /// supported by Symphonia without seeking. `Read::read` returning zero means
+    /// permanent EOF; bound blocking I/O in the reader itself so stop/drop can
+    /// finish. Construction does no I/O and does not require a Tokio runtime.
+    pub fn reader(label: impl Into<String>, reader: impl Read + Send + Sync + 'static) -> Self {
+        use songbird::input::{core::io::ReadOnlySource, AudioStream, Input, LiveInput};
+        Self {
+            source: VoiceSource::Stream(label.into()),
+            input: Input::Live(
+                LiveInput::Raw(AudioStream {
+                    input: Box::new(ReadOnlySource::new(reader)),
+                }),
+                None,
+            ),
+        }
+    }
+}
+
+impl From<PathBuf> for AudioSource {
+    fn from(path: PathBuf) -> Self {
+        Self::file(path)
+    }
+}
+
 struct Entry {
-    path: PathBuf,
+    source: VoiceSource,
+    input: Option<songbird::input::Input>,
     token: Arc<()>,
     handle: Option<songbird::tracks::TrackHandle>,
     paused: bool,
 }
 
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("source", &self.source)
+            .field("paused", &self.paused)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Entry {
-    fn new(path: PathBuf) -> Self {
+    fn new(source: AudioSource) -> Self {
         Self {
-            path,
+            source: source.source,
+            input: Some(source.input),
             token: Arc::new(()),
             handle: None,
             paused: false,
@@ -61,16 +164,17 @@ impl Entry {
 #[derive(Debug, Default)]
 struct QueueState {
     current: Option<Entry>,
-    waiting: VecDeque<PathBuf>,
+    waiting: VecDeque<AudioSource>,
 }
 
 impl QueueState {
-    fn enqueue(&mut self, path: PathBuf) -> usize {
+    fn enqueue(&mut self, source: impl Into<AudioSource>) -> usize {
+        let source = source.into();
         if self.current.is_none() {
-            self.current = Some(Entry::new(path));
+            self.current = Some(Entry::new(source));
             0
         } else {
-            self.waiting.push_back(path);
+            self.waiting.push_back(source);
             self.waiting.len()
         }
     }
@@ -91,6 +195,13 @@ impl QueueState {
     fn stop(&mut self) {
         self.current = None;
         self.waiting.clear();
+    }
+
+    fn file_paths(&self) -> Vec<PathBuf> {
+        self.waiting
+            .iter()
+            .filter_map(|entry| entry.source.path().cloned())
+            .collect()
     }
 }
 
@@ -143,6 +254,9 @@ impl VoiceCall {
     pub async fn leave(&self) -> Result<()> {
         let mut queue = self.queue.lock().await;
         queue.stop();
+        if let Some((_, receiver)) = self.manager.receivers.remove(&self.guild_id) {
+            receiver.disable().await;
+        }
         if let Some(call) = self.manager.get(self.guild_id) {
             call.lock().await.stop();
         }
@@ -174,17 +288,28 @@ impl VoiceCall {
     /// Enqueue a local file; 0 means started, 1 means first waiting.
     /// Files open/decode asynchronously; errors are logged and skipped.
     pub async fn enqueue_file(&self, path: impl AsRef<Path>) -> Result<usize> {
-        self.insert(path.as_ref(), false).await
+        self.insert(AudioSource::file(path), false).await
     }
 
     /// Play immediately, replacing current audio and discarding waiting files.
     /// Diagnostic track events and the position monitor retain the `[voice]`
     /// stderr logging used to diagnose lazy decoder failures.
     pub async fn play_file(&self, path: impl AsRef<Path>) -> Result<()> {
-        self.insert(path.as_ref(), true).await.map(|_| ())
+        self.insert(AudioSource::file(path), true).await.map(|_| ())
     }
 
-    async fn insert(&self, path: &Path, replace: bool) -> Result<usize> {
+    /// Enqueue an owned file or reader in the same FIFO. Zero means started.
+    /// All existing controls and terminal-event guards apply to stream tracks too.
+    pub async fn enqueue_source(&self, source: AudioSource) -> Result<usize> {
+        self.insert(source, false).await
+    }
+
+    /// Play a source immediately, replacing current audio and clearing the FIFO.
+    pub async fn play_source(&self, source: AudioSource) -> Result<()> {
+        self.insert(source, true).await.map(|_| ())
+    }
+
+    async fn insert(&self, source: AudioSource, replace: bool) -> Result<usize> {
         let mut queue = self.queue.lock().await;
         let call = self
             .manager
@@ -195,7 +320,7 @@ impl VoiceCall {
             queue.stop();
             call.stop();
         }
-        let position = queue.enqueue(path.to_path_buf());
+        let position = queue.enqueue(source);
         if position == 0 {
             self.start_current(&mut queue, &mut call, replace);
         }
@@ -278,19 +403,42 @@ impl VoiceCall {
         Ok(())
     }
 
-    /// Waiting local paths in FIFO order, excluding the current file.
+    /// Waiting local paths in FIFO order, excluding current audio and streams.
+    /// Use [`Self::queue_sources`] to include stream labels.
     pub async fn queue(&self) -> Vec<PathBuf> {
-        self.queue.lock().await.waiting.iter().cloned().collect()
+        self.queue.lock().await.file_paths()
     }
 
-    /// Current file, including while opening/decoding.
+    /// Current local file, including while opening/decoding; `None` for a stream.
+    /// Use [`Self::now_playing_source`] to distinguish a stream from an idle queue.
     pub async fn now_playing(&self) -> Option<PathBuf> {
         self.queue
             .lock()
             .await
             .current
             .as_ref()
-            .map(|entry| entry.path.clone())
+            .and_then(|entry| entry.source.path().cloned())
+    }
+
+    /// Current file path or stream label, including while probing/decoding.
+    pub async fn now_playing_source(&self) -> Option<VoiceSource> {
+        self.queue
+            .lock()
+            .await
+            .current
+            .as_ref()
+            .map(|entry| entry.source.clone())
+    }
+
+    /// Every waiting source in FIFO order, excluding current audio.
+    pub async fn queue_sources(&self) -> Vec<VoiceSource> {
+        self.queue
+            .lock()
+            .await
+            .waiting
+            .iter()
+            .map(|entry| entry.source.clone())
+            .collect()
     }
 
     /// Clear waiting files without interrupting current audio.
@@ -302,12 +450,16 @@ impl VoiceCall {
         let Some(entry) = &mut queue.current else {
             return;
         };
-        let label = entry.path.display().to_string();
+        let label = entry.source.label();
         let debug = voice_debug();
         if debug {
             eprintln!("[voice] play_file: guild {} <- {label}", self.guild_id);
         }
-        let mut track = Track::new(songbird::input::File::new(entry.path.clone()).into());
+        // An entry is submitted exactly once; its metadata remains for inspection.
+        let Some(input) = entry.input.take() else {
+            return;
+        };
+        let mut track = Track::new(input);
         let event = TrackCallback {
             guild_id: self.guild_id,
             manager: Arc::downgrade(&self.manager),
@@ -438,6 +590,119 @@ async fn monitor_track(handle: songbird::tracks::TrackHandle, label: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn nonseekable_reader_is_probed_and_really_decoded() {
+        use songbird::input::{
+            codecs::{get_codec_registry, get_probe},
+            Input, LiveInput,
+        };
+        let mut wav = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00".to_vec();
+        wav.extend(48_000u32.to_le_bytes());
+        wav.extend(96_000u32.to_le_bytes());
+        wav.extend(b"\x02\x00\x10\x00data\x04\x00\x00\x00\x00\x00\x01\x00");
+        let source = AudioSource::reader("nonseekable WAV", std::io::Cursor::new(wav));
+        let input = source
+            .input
+            .make_playable_async(get_codec_registry(), get_probe())
+            .await
+            .unwrap();
+        let Input::Live(LiveInput::Parsed(mut parsed), _) = input else {
+            panic!("stream was not parsed");
+        };
+        assert!(!parsed.supports_backseek);
+        let packet = parsed.format.next_packet().unwrap();
+        let decoded = parsed.decoder.decode(&packet).unwrap();
+        assert_eq!(decoded.spec().rate, 48_000);
+        assert_eq!(decoded.frames(), 2);
+    }
+
+    #[tokio::test]
+    async fn malformed_reader_reports_a_decoder_error() {
+        use songbird::input::codecs::{get_codec_registry, get_probe};
+        let source = AudioSource::reader("bad", std::io::Cursor::new(b"not audio"));
+        assert!(source
+            .input
+            .make_playable_async(get_codec_registry(), get_probe())
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn mixed_fifo_retains_identity_controls_and_source_inspection() {
+        let call = VoiceCall::new(GuildId::new(1), VoiceManager::new());
+        let token = {
+            let mut queue = call.queue.lock().await;
+            assert_eq!(queue.enqueue(path("first.wav")), 0);
+            assert_eq!(
+                queue.enqueue(AudioSource::reader("radio", std::io::empty())),
+                1
+            );
+            assert_eq!(queue.enqueue(path("last.wav")), 2);
+            queue.current.as_ref().unwrap().token.clone()
+        };
+        assert_eq!(call.queue().await, [path("last.wav")]);
+        assert_eq!(
+            call.queue_sources().await,
+            [
+                VoiceSource::Stream("radio".into()),
+                VoiceSource::File(path("last.wav"))
+            ]
+        );
+        assert!(call.queue.lock().await.complete(&token));
+        assert!(!call.queue.lock().await.complete(&token));
+        assert_eq!(call.now_playing().await, None);
+        assert_eq!(
+            call.now_playing_source().await,
+            Some(VoiceSource::Stream("radio".into()))
+        );
+        assert!(!call.is_paused().await);
+        call.clear_queue().await;
+        assert!(call.queue_sources().await.is_empty());
+        assert!(call.now_playing_source().await.is_some());
+        call.stop().await.unwrap();
+        assert!(call.now_playing_source().await.is_none());
+    }
+
+    #[test]
+    fn queued_readers_are_not_read_and_are_dropped_on_clear_and_stop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Reader(Arc<AtomicUsize>);
+        impl Read for Reader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("queued reader must not be read");
+            }
+        }
+        impl Drop for Reader {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut queue = QueueState::default();
+        queue.enqueue(AudioSource::reader("current", Reader(drops.clone())));
+        queue.enqueue(AudioSource::reader("waiting", Reader(drops.clone())));
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        queue.waiting.clear();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        queue.stop();
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn source_controls_without_connection_do_not_start_a_reader() {
+        let call = VoiceCall::new(GuildId::new(1), VoiceManager::new());
+        assert!(call
+            .enqueue_source(AudioSource::reader("one", std::io::empty()))
+            .await
+            .is_err());
+        assert!(call
+            .play_source(AudioSource::reader("two", std::io::empty()))
+            .await
+            .is_err());
+        assert!(call.now_playing_source().await.is_none());
+        assert!(call.queue_sources().await.is_empty());
+    }
     #[tokio::test]
     async fn songbird_probes_generated_pcm_wav() {
         use songbird::input::{
@@ -504,11 +769,17 @@ mod tests {
         assert_eq!(queue.enqueue(path("a")), 0);
         assert_eq!(queue.enqueue(path("b")), 1);
         assert_eq!(queue.enqueue(path("c")), 2);
-        assert_eq!(queue.waiting, [path("b"), path("c")]);
+        assert_eq!(queue.file_paths(), [path("b"), path("c")]);
         queue.advance();
-        assert_eq!(queue.current.as_ref().unwrap().path, path("b"));
+        assert_eq!(
+            queue.current.as_ref().unwrap().source,
+            VoiceSource::File(path("b"))
+        );
         queue.waiting.clear();
-        assert_eq!(queue.current.as_ref().unwrap().path, path("b"));
+        assert_eq!(
+            queue.current.as_ref().unwrap().source,
+            VoiceSource::File(path("b"))
+        );
         queue.advance();
         assert!(queue.current.is_none());
         queue.enqueue(path("d"));
@@ -525,11 +796,17 @@ mod tests {
         }
         let a = queue.current.as_ref().unwrap().token.clone();
         assert!(queue.complete(&a)); // natural End
-        assert_eq!(queue.current.as_ref().unwrap().path, path("b"));
+        assert_eq!(
+            queue.current.as_ref().unwrap().source,
+            VoiceSource::File(path("b"))
+        );
         let b = queue.current.as_ref().unwrap().token.clone();
         assert!(queue.complete(&b)); // Error
         assert!(!queue.complete(&b)); // additional End
-        assert_eq!(queue.current.as_ref().unwrap().path, path("c"));
+        assert_eq!(
+            queue.current.as_ref().unwrap().source,
+            VoiceSource::File(path("c"))
+        );
         let c = queue.current.as_ref().unwrap().token.clone();
         assert!(queue.complete(&c));
         assert!(queue.current.is_none());
@@ -556,7 +833,7 @@ mod tests {
                 &queue.current.as_ref().unwrap().token,
                 &current
             ));
-            assert_eq!(queue.waiting, [path("waiting")]);
+            assert_eq!(queue.file_paths(), [path("waiting")]);
         }
     }
 

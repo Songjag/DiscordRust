@@ -396,6 +396,93 @@ impl HelpPanel {
 
 Persistent IDs ổn định cho phép khôi phục dispatcher sau restart; **không** lưu state Rust tùy ý xuống đĩa. Cần `Default`; mỗi message có instance riêng. Không đổi tên view/method đã gửi nếu vẫn muốn nhận ID cũ.
 
+### Dynamic custom IDs (Phần 14)
+
+```rust
+use discord::ui::{DynamicItem, DynamicMatch};
+
+async fn register_dynamic(bot: &mut Bot) -> Result<()> {
+    bot.add_dynamic_item(DynamicItem::new(
+        r"^part14:(?<user>[0-9]+):(?<count>[0-9]+)$",
+        |ctx: Context, captures: DynamicMatch| async move {
+            let owner = captures.name("user")
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| Error::other("Invalid button owner"))?;
+            if owner != ctx.author().id.get() {
+                return ctx.respond("This button belongs to another user.").await;
+            }
+            let count = captures.name("count")
+                .ok_or_else(|| Error::other("Missing count"))?;
+            ctx.respond(format!("Count: {count}")).await
+        },
+    )?).await;
+    Ok(())
+}
+```
+
+Đăng ký một lần khi startup. `DynamicItem::new(pattern, callback)` kiểm tra
+pattern Rust `regex` và tự anchor để khớp toàn `custom_id`; không hỗ trợ
+lookaround/backreference. `DynamicMatch` sở hữu captures nên dùng được qua
+await: `name("user")`, `get(1)`, `get(0)` cho toàn ID và `custom_id()`.
+Capture thiếu/optional trả `None`.
+
+Static live/persistent view có ưu tiên trước; sau đó **pattern dynamic đăng ký
+đầu tiên khớp** thắng. Đặt pattern cụ thể trước pattern rộng chồng lấn.
+Cách đăng ký static vẫn dùng được. Dynamic handler không có timeout view,
+tồn tại trong runtime bot, cần đăng ký lại sau restart và không tự lưu state.
+ID không đáng tin: kiểm quyền user/guild/action trong callback; regex khớp
+không chứng minh quyền sở hữu. `!dynamic-demo` gửi `part14:<author>:1`, tác giả
+xem count đã capture, người khác bị từ chối; `!components-v2` dùng count `2`
+trong container.
+
+### Components V2 (Phần 14)
+
+```rust
+use discord::ui::components_v2::{
+    ActionRow, ComponentsV2, Container, FileDisplay, MediaGallery,
+    MediaGalleryItem, Section, Separator, TextDisplay, Thumbnail,
+};
+use discord::ui::Button;
+
+async fn send_layout(ctx: Context) -> Result<()> {
+    let custom_id = format!("part14:{}:2", ctx.author().id);
+    let layout = ComponentsV2::new()
+        .component(Container::new()
+            .accent_color(Color::GREEN)
+            .component(TextDisplay::new("# Components V2"))
+            .component(Section::new(Thumbnail::new(
+                "https://cdn.discordapp.com/embed/avatars/0.png",
+            )).text("Section with a thumbnail accessory"))
+            .component(Separator::new())
+            .component(MediaGallery::new().item(MediaGalleryItem::new(
+                "https://cdn.discordapp.com/embed/avatars/1.png",
+            ).description("Gallery image")))
+            .component(ActionRow::new().button(Button::new(custom_id).label("Count 2"))))
+        .component(FileDisplay::new("part14.txt"))
+        .attachment(b"Components V2 demo".to_vec(), "part14.txt");
+    let receipt = ctx.send_components_v2(layout).await?;
+    println!("V2 message {} in {}", receipt.id, receipt.channel_id);
+    Ok(())
+}
+```
+
+Builders bao phủ container, section với accessory button/thumbnail, text
+display, thumbnail, media gallery/item, separator, file display và action row
+chứa button. Đặt nội dung vào `TextDisplay`; payload bật flag V2.
+`FileDisplay::new("part14.txt")` tham chiếu `attachment://part14.txt`; dùng
+`.attachment(bytes, "part14.txt")` để upload file tương ứng từ bộ nhớ.
+
+`Context::send_components_v2` gửi **tin nhắn công khai trong channel**, kể cả
+trong interaction callback; callback vẫn cần acknowledge interaction riêng.
+Trả `ComponentsV2Message` có `id`, `channel_id`, JSON `raw`. Kiểu
+`Message.components` của Serenity 0.12.5 bỏ qua layout V2; xem raw receipt.
+Component interactions vẫn route tới dynamic handler. Chưa có edit V2,
+state/timeout view tự động hoặc toàn bộ layout parity Python trong API này.
+
+`!components-v2` gửi đủ các display blocks trên, file text tạo trong bộ nhớ
+và dynamic button trong container. Compile không chứng minh Discord render
+đúng; nghiệm thu theo checklist live cuối đợt.
+
 ## 10. Modal
 
 ```rust
@@ -494,6 +581,38 @@ mốc monotonic khi đang đợi; `is_running()` bao gồm cả cleanup.
 huỷ callback đang đợi. Cả hai chạy `after_loop`; gọi từ callback chỉ gửi tín
 hiệu để không tự chờ. Bot shutdown cũng cancel. Cleanup bất đồng bộ chưa
 hoàn thành sẽ giữ task ở trạng thái đang chạy.
+
+### Danh sách giờ cố định và múi giờ (Phần 14)
+
+```rust
+#[r#loop(times = ["07:00", "18:00", "07:00"], timezone = "Asia/Ho_Chi_Minh")]
+async fn scheduled(_state: Arc<BotState>) -> Result<()> {
+    // Gửi nhắc nhở hoặc thực hiện công việc theo lịch ở đây.
+    Ok(())
+}
+// bot.add_task(scheduled()?)?;
+```
+
+`times` nhận danh sách `HH:MM` không rỗng; `timezone` là tên IANA, mặc định
+`"UTC"`. Cũng dùng được `time = "07:00", timezone = "America/New_York"`.
+Giờ không hợp lệ/múi giờ không tồn tại trả lỗi khi tạo task; không ghép múi giờ
+với interval. Danh sách được sắp xếp, giờ trùng chỉ chạy một lần. Lần đầu đợi
+giờ tương lai; ngày và qua nửa đêm tính theo múi giờ đã chọn.
+Quy tắc DST: giờ địa phương không tồn tại được bỏ qua trong ngày đó; giờ lặp
+chỉ chạy ở lần xuất hiện đầu, kể cả khi khởi động giữa hai lần xuất hiện.
+Slot đã lỡ trong callback hoặc khi bot tắt được bỏ qua; retry vẫn dùng backoff
+hiện có. Mỗi lần đợi tính một deadline monotonic từ wall clock lúc bắt đầu
+đợi, giống lịch UTC cũ.
+
+Cấu hình động bằng `TaskLoop::at_times(name, &["07:00", "18:00"], "UTC", callback)`.
+`next_scheduled_time(SystemTime)` xem trước giờ cố định kế tiếp (`None` cho
+interval); `next_iteration()` vẫn là deadline monotonic đang đợi, kể cả retry.
+Lịch cố định từ chối `change_interval`.
+
+Demo đăng ký lịch khi khởi động. `!task-times [status|start|stop]` điều khiển
+và in giờ kế tiếp/số lần callback; callback theo lịch ghi vào console. Khi
+đã stop, preview vẫn là giờ của lịch, không phải deadline worker đang chạy.
+Compile/unit test không chứng minh chạy live trên Discord.
 
 ## Webhook helper (không cần bot/gateway)
 
@@ -608,6 +727,64 @@ Voice dùng Songbird **0.6.1** và Symphonia cho file cục bộ. Đặt `DISCOR
 
 `#[event]` và `#[listener]` nhận `on_voice_state_update(ctx: EventContext, old: Option<VoiceState>, new: VoiceState)` với `VoiceState` từ `discord::model`. `old` có thể thiếu vì cache; `new.channel_id == None` khi rời kênh. Bot test chờ 30 giây khi chỉ còn bot trong kênh, hủy nếu người dùng quay lại, và không tự rời nếu chưa phân loại được người trong kênh. `VoiceCall::from_event(&ctx, guild_id).await` lấy call có sẵn cho listener mà không join. **Chưa test live Discord.**
 
+### Streaming và audio receive (Phần 14)
+
+```rust
+use discord::voice::{AudioSource, VoiceFrame};
+
+async fn queue_reader(call: &VoiceCall, reader: impl std::io::Read + Send + Sync + 'static) -> Result<()> {
+    let position = call.enqueue_source(AudioSource::reader("radio", reader)).await?;
+    // play_source(source) phát thay thế và xóa hàng đợi như play_file.
+    let _current = call.now_playing_source().await;
+    let _waiting = call.queue_sources().await;
+    Ok(())
+}
+
+async fn receive(call: &VoiceCall) -> Result<()> {
+    let (tx, mut frames) = tokio::sync::mpsc::channel::<VoiceFrame>(64);
+    tokio::spawn(async move {
+        while let Some(frame) = frames.recv().await {
+            println!("speaker={:?}, ssrc={}, samples={}", frame.user_id, frame.ssrc, frame.samples.len());
+        }
+    });
+    call.set_audio_receive(move |frame| { let _ = tx.try_send(frame); }).await?;
+    // call.disable_audio_receive().await?; // không dừng playback
+    Ok(())
+}
+```
+
+`AudioSource::file(path)` hoặc `AudioSource::reader(label, reader)` là input
+có ownership, dùng một lần. Reader cấp **encoded audio** (ví dụ WAV/MP3 mà
+Symphonia đọc không cần seek), không phải PCM trần. Không tạo file tạm hoặc đọc
+hết vào RAM. Constructor không đọc; Songbird probe/decode khi đến lượt. EOF là
+kết thúc thật; caller phải giới hạn blocking I/O trong reader vì framework không
+thể hủy một `Read` bị block vô hạn. Label chỉ để hiển thị/log. Stream và file
+cùng FIFO, token guard, pause/resume/volume/skip/error/stop/leave của Phần 12.
+`queue()` và `now_playing()` giữ kiểu cũ, chỉ trả file; dùng
+`queue_sources()`/`now_playing_source()` với `VoiceSource::{File,Stream}` để xem
+cả stream, phân biệt stream đang chạy với queue rỗng. Clear/stop/leave drop
+reader chưa phát. Lỗi decoder được log rồi chuyển bài như file.
+
+Receive cần `.voice(true)` và call có sẵn. `set_audio_receive` đăng ký/thay callback
+của guild; `is_receiving_audio` cho biết có callback, không đảm bảo có packet.
+Songbird **0.6.1** bật feature receive, chỉ bật `DecodeMode::Decode` khi đăng ký;
+disable trở về decrypt, giữ playback và global handlers khác. `VoiceFrame` chứa
+guild, SSRC, `Option<UserId>`, owned `Vec<i16>`, 48 kHz stereo interleaved native
+endian. Tick thường 20 ms sau jitter buffer; mất packet có thể có concealment.
+Frame rỗng/chưa decode bị bỏ. Identity theo speaking update, xóa khi disconnect/
+đổi kết nối; join giữa lúc người khác đang nói có thể chưa biết UserId. Không
+gán ID giả. Không trộn các speaker; không hứa thời gian đến packet, lossless
+recording, transcript hay đầy đủ voice-state/player parity Python.
+
+Callback chạy trên event task Songbird, phải ngắn; dùng bounded channel cho I/O.
+Disable/leave chặn delivery mới, callback đang chạy có thể kết thúc. Reconnect/
+move giữ registration, reset mapping; restart/rejoin sau leave phải đăng ký lại.
+Giải mã/transport/DAVE tuân theo Songbird, không tự workaround packet không giải
+mã được. Chưa kiểm thử live. Demo `!stream-demo` tạo WAV tone 440 Hz ba giây theo
+nhu cầu rồi enqueue (không file); `!queue` thấy cả stream. Demo
+`!receive-demo [on|off|status]` log telemetry riêng mỗi SSRC bằng bounded worker,
+không lưu PCM; quá tải có thể bỏ telemetry.
+
 ## 14. Kiểm chứng không token
 
 Từ root workspace:
@@ -713,6 +890,50 @@ API không trả handle ShardManager; sửa snapshot không tác động runtime
 Muốn kiểm tra Bot trong khi `run(&self)` còn hoạt động, giữ một tham chiếu/Arc của Bot
 và gọi inspection từ một async task khác. `Client::run(&mut self)` mượn độc quyền client;
 inspection low-level dùng được khi client không đang bị mượn bởi future run đó.
+
+### Latency và session start limit (Phần 14)
+
+```rust
+#[command(name = "shard-stats")]
+async fn shard_stats(ctx: Context) -> Result<()> {
+    for shard in ctx.state().latencies().await {
+        ctx.send(shard.to_string()).await?;
+    }
+    let average: Option<Duration> = ctx.state().latency().await;
+    if let Some(limit) = ctx.state().session_start_limit().await {
+        ctx.send(format!("Startup: {}/{} starts; reset in {:?}",
+            limit.remaining, limit.total, limit.reset_in(std::time::SystemTime::now()))).await?;
+    }
+    Ok(())
+}
+```
+
+`Bot`, low-level `Client` và shared `BotState` đều có `latencies().await ->
+Vec<ShardLatency>`, `latency().await -> Option<Duration>` và
+`session_start_limit().await -> Option<SessionStartLimit>`. Các kiểu mới export
+trong `discord::client` và prelude. Trong command dùng `ctx.state()`; trong khi
+`Client::run(&mut self)` mượn client, clone `client.state` để đọc từ task khác.
+
+`ShardLatency { shard_id, latency: Option<Duration> }` đọc trực tiếp heartbeat →
+ACK mới nhất của runner Serenity, sort theo ID, chỉ process này. Shard chưa có
+sample giữ None; trước startup/sau shutdown list rỗng. `Display` ghi rõ no
+heartbeat data thay vì 0. Average chỉ tính shard có sample, giữ ns (floor phần
+lẻ); không có sample trả None, zero đo được vẫn là Some(0). Không đo HTTP, không
+phải latency voice, readiness check hoặc average toàn cluster. Sample mới nhất
+không phải cam kết freshness khi đang reconnect.
+
+Mọi chế độ startup lấy `/gateway/bot` một lần trước IDENTIFY; auto dùng cùng
+response để chọn shard count. `SessionStartLimit` giữ **snapshot lúc startup**:
+`total`, `remaining`, `reset_after: Duration`, `observed_at: SystemTime`,
+`reset_at: Option<SystemTime>` và `max_concurrency`. Reset là giờ nhận response
+cộng delay millisecond của Discord, chịu sai số clock/HTTP; ngoài range là None.
+`reset_in(now)` clamp quá khứ về zero, không tự refresh. Counts không tự giảm,
+reset hoặc reserve IDENTIFY; không suy ra remaining live bằng số shard local.
+Sửa snapshot không sửa bot. Trước successful fetch trả None, shutdown giữ lần
+quan sát cuối, run mới xóa rồi lấy lại. Nếu fetch lỗi, fixed/single mode log lỗi
+và giữ None; auto trả lỗi vì cần response chọn count. Không phải bộ điều phối
+IDENTIFY liên process. Demo `!shard-stats` in từng shard, average, remaining/total
+và reset time của startup snapshot, tự chia trang. Chưa kiểm thử live gateway.
 
 ### Một process, nhiều shard
 
@@ -1069,3 +1290,56 @@ nếu bucket đang bận, framework tự `defer` interaction trước khi xếp
 hàng để không vượt cửa sổ phản hồi 3 giây của Discord. Bucket rảnh
 được dọn khỏi bảng semaphore khi permit cuối được nhả. `max_concurrency = 0`
 là lỗi biên dịch.
+
+
+## Utils pack (Phần 14)
+
+```rust
+use discord::utils::{self, TimestampStyle};
+
+fn helpers() -> Result<()> {
+    let items = [("alpha", 1), ("beta", 2), ("beta", 3)];
+    let first_beta = utils::get(&items, |item| item.0, "beta");
+    let first_large = utils::find(&items, |item| item.1 > 1);
+    assert_eq!(first_beta, first_large);
+    let text = utils::escape_markdown(&utils::escape_mentions("**hello** @everyone"));
+    let now = utils::utcnow();
+    let boundary = utils::time_snowflake(now, false)?;
+    let created = utils::snowflake_time(boundary);
+    let display = utils::format_dt(created, Some(TimestampStyle::Relative));
+    let parsed = utils::parse_time("2026-12-05T07:00:00+07:00")?;
+    let remaining = utils::compute_timedelta(parsed);
+    Ok(())
+}
+```
+
+`discord::utils` cung cấp các helper lookup/text/time không gọi mạng:
+
+- `find(iterable, predicate)` trả match đầu; `get(&items, accessor, expected)`
+  so sánh thuộc tính qua closure có kiểu. Chọn tuple để kiểm nhiều thuộc tính,
+  hoặc đọc field lồng trong accessor. Rỗng/không khớp trả `None`; Rust dùng
+  accessor, không tra thuộc tính bằng chuỗi reflection của Python.
+- `escape_markdown` escape bảo thủ các dấu markdown, kể cả lồng nhau, code,
+  link và dấu câu trong URL; không có chế độ Python `as_needed`/`ignore_links`.
+  `escape_mentions` chèn U+200B sau tiền tố giống mention `@everyone`, `@here`
+  và user/role dạng số, kể cả ID ngắn hoặc suffix giống mention trong email;
+  giữ channel mentions. Kết hợp cả hai
+  cho text không tin cậy và tiếp tục dùng allowed-mentions ở mức request.
+- `snowflake_time(u64)` giải mã chính xác tới millisecond; ID `0` là mốc Discord
+  **2015-01-01 UTC**, không phải Unix epoch. `time_snowflake(timestamp, high)`
+  tạo cận dưới/trên tổng hợp bằng cách xóa/điền 22 bit thấp. Bỏ phần dưới ms,
+  từ chối ngày ngoài khoảng snowflake; dùng làm cận truy vấn thời gian, không
+  phải bộ sinh ID duy nhất.
+- `format_dt(timestamp, Option<TimestampStyle>)` tạo markup Discord
+  `<t:...:style>`. Các style: `ShortTime` (`t`), `LongTime` (`T`),
+  `ShortDate` (`d`), `LongDate` (`D`), `ShortDateTime` (`f`, mặc định khi `None`),
+  `LongDateTime` (`F`), `Relative` (`R`). Discord tự bản địa hóa hiển thị;
+  helper dùng Unix seconds nguyên, floor phần lẻ âm (`-1ms` thành `-1s`).
+- `utcnow()` trả UTC; `parse_time(&str)` yêu cầu RFC 3339 có UTC offset rõ ràng.
+  `compute_timedelta(timestamp)` trả `Duration` còn lại, thời điểm đã qua trả 0.
+  `sleep_until(timestamp).await` đợi một lần theo delay đã tính; ngày quá khứ
+  hoàn thành ngay, đổi system clock giữa lần đợi không tính lại deadline.
+
+Demo `!utils-demo [text]` dùng lookup thuộc tính, cả hai helper escape,
+chuyển snowflake và timestamp tương đối. Không truyền text thì dùng mẫu
+markdown lồng/mentions; ID tổng hợp hiển thị chỉ là cận truy vấn.

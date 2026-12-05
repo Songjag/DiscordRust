@@ -28,6 +28,7 @@ pub struct BotState {
     pub(crate) messages: Arc<super::waiters::Waiters<crate::model::Message>>,
     pub(crate) reactions: Arc<super::waiters::Waiters<crate::model::Reaction>>,
     pub(crate) voice: Option<Arc<crate::voice::VoiceManager>>,
+    pub(crate) gateway: super::telemetry::GatewayTelemetry,
 }
 
 impl BotState {
@@ -42,7 +43,27 @@ impl BotState {
             messages: Arc::default(),
             reactions: Arc::default(),
             voice: None,
+            gateway: super::telemetry::GatewayTelemetry::default(),
         }
+    }
+
+    /// Latest heartbeat latency for every local runner, sorted by shard ID.
+    /// A missing acknowledgement is `None`; an inactive run has no runners.
+    pub async fn latencies(&self) -> Vec<super::ShardLatency> {
+        self.gateway.latencies().await
+    }
+
+    /// Average of measured local heartbeat latencies, or `None` when none exist.
+    /// Missing shard samples are excluded, never replaced by zero. Fractions of
+    /// a nanosecond are truncated. This does not include other cluster processes.
+    pub async fn latency(&self) -> Option<std::time::Duration> {
+        self.gateway.latency().await
+    }
+
+    /// Last startup `/gateway/bot` limit snapshot; `None` before a successful fetch.
+    /// Counts remain as observed, including after shutdown; a new run clears them.
+    pub async fn session_start_limit(&self) -> Option<super::SessionStartLimit> {
+        self.gateway.session_start_limit().await
     }
 
     /// Observe a message-create event. Register before sending a prompt to avoid races.

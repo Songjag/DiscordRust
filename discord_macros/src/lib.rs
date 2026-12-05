@@ -16,6 +16,11 @@ use syn::{
 };
 
 /// Define a repeating background task: `#[r#loop(minutes = 5)]`.
+///
+/// Use `times = ["07:00", "18:30"]` for fixed daily times, optionally with
+/// `timezone = "Europe/Berlin"` (UTC by default). The same time-zone option
+/// also works with a single `time = "07:00"`. Duplicate times run only once;
+/// nonexistent DST times are skipped and ambiguous times use the earlier instant.
 #[proc_macro_attribute]
 pub fn r#loop(attr: TokenStream, item: TokenStream) -> TokenStream {
     let function = parse_macro_input!(item as ItemFn);
@@ -75,6 +80,7 @@ fn task_loop_logic(
     let mut before = None;
     let mut after = None;
     let mut error = None;
+    let mut timezone = None;
     for arg in args {
         let hook = if arg.path.is_ident("before_loop") {
             &mut before
@@ -82,21 +88,48 @@ fn task_loop_logic(
             &mut after
         } else if arg.path.is_ident("error") {
             &mut error
+        } else if arg.path.is_ident("timezone") {
+            &mut timezone
         } else {
+            if !["seconds", "minutes", "hours", "time", "times"]
+                .iter()
+                .any(|name| arg.path.is_ident(name))
+            {
+                return Err(syn::Error::new_spanned(arg.path, "unknown task option"));
+            }
             if schedule.replace(arg.clone()).is_some() {
                 return Err(syn::Error::new_spanned(
                     arg,
-                    "expected one schedule: seconds, minutes, hours, or time",
+                    "expected one schedule: seconds, minutes, hours, time, or times",
                 ));
             }
             continue;
         };
         if hook.replace(arg.value).is_some() {
-            return Err(syn::Error::new_spanned(arg.path, "duplicate task hook"));
+            return Err(syn::Error::new_spanned(arg.path, "duplicate task option"));
         }
     }
     let schedule =
         schedule.ok_or_else(|| syn::Error::new(Span::call_site(), "task schedule required"))?;
+    let fixed = schedule.path.is_ident("time") || schedule.path.is_ident("times");
+    if timezone.is_some() && !fixed {
+        return Err(syn::Error::new_spanned(
+            &schedule,
+            "timezone requires time or times",
+        ));
+    }
+    let timezone = timezone
+        .map(|value| match value {
+            Expr::Lit(ExprLit {
+                lit: Lit::Str(zone),
+                ..
+            }) if !zone.value().is_empty() => Ok(zone),
+            value => Err(syn::Error::new_spanned(
+                value,
+                "timezone must be a nonempty IANA time-zone string",
+            )),
+        })
+        .transpose()?;
     if function.sig.asyncness.is_none()
         || function.sig.inputs.len() != 1
         || function.sig.receiver().is_some()
@@ -110,29 +143,32 @@ fn task_loop_logic(
     let vis = std::mem::replace(&mut function.vis, syn::Visibility::Inherited);
     let attrs = std::mem::take(&mut function.attrs);
     let callback = quote!(::std::sync::Arc::new(|state| ::std::boxed::Box::pin(#name(state))));
-    let task = if schedule.path.is_ident("time") {
-        let invalid = || {
-            syn::Error::new_spanned(&schedule.value, "time must be a UTC string in HH:MM format")
+    let task = if fixed {
+        let times = if schedule.path.is_ident("times") {
+            match &schedule.value {
+                Expr::Array(array) if !array.elems.is_empty() => array.elems.iter().collect(),
+                value => {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "times must be a nonempty array of HH:MM strings",
+                    ))
+                }
+            }
+        } else {
+            vec![&schedule.value]
         };
-        let Expr::Lit(ExprLit {
-            lit: Lit::Str(time),
-            ..
-        }) = &schedule.value
-        else {
-            return Err(invalid());
-        };
-        let time = time.value();
-        let (hour, minute) = time.split_once(':').ok_or_else(invalid)?;
-        let parse = |value: &str, limit| {
-            (value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_digit()))
-                .then(|| value.parse::<u32>().ok())
-                .flatten()
-                .filter(|value| *value < limit)
-                .ok_or_else(invalid)
-        };
-        let hour = parse(hour, 24)?;
-        let minute = parse(minute, 60)?;
-        quote!(::discord::ext::tasks::TaskLoop::daily_utc(stringify!(#name), #hour, #minute, #callback))
+        let times = times
+            .into_iter()
+            .map(task_time)
+            .collect::<syn::Result<Vec<_>>>()?;
+        if schedule.path.is_ident("time") && timezone.is_none() {
+            let (_, hour, minute) = times[0];
+            quote!(::discord::ext::tasks::TaskLoop::daily_utc(stringify!(#name), #hour, #minute, #callback))
+        } else {
+            let times = times.iter().map(|(time, _, _)| time);
+            let timezone = timezone.unwrap_or_else(|| syn::LitStr::new("UTC", Span::call_site()));
+            quote!(::discord::ext::tasks::TaskLoop::at_times(stringify!(#name), &[#(#times),*], #timezone, #callback))
+        }
     } else {
         let period = task_interval(quote!(#schedule))?;
         let seconds = period.as_secs();
@@ -169,6 +205,28 @@ fn task_loop_logic(
             #configure
         }
     })
+}
+
+fn task_time(value: &Expr) -> syn::Result<(&syn::LitStr, u32, u32)> {
+    let invalid =
+        || syn::Error::new_spanned(value, "time must be a string in HH:MM format (00:00–23:59)");
+    let Expr::Lit(ExprLit {
+        lit: Lit::Str(time),
+        ..
+    }) = value
+    else {
+        return Err(invalid());
+    };
+    let text = time.value();
+    let (hour, minute) = text.split_once(':').ok_or_else(invalid)?;
+    let parse = |part: &str, limit| {
+        (part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+            .filter(|value| *value < limit)
+            .ok_or_else(invalid)
+    };
+    Ok((time, parse(hour, 24)?, parse(minute, 60)?))
 }
 
 // ── Attribute bag ─────────────────────────────────────────────────────────────
@@ -3492,6 +3550,79 @@ fn flags_logic(input: syn::DeriveInput) -> syn::Result<proc_macro2::TokenStream>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn expand_task(attr: proc_macro2::TokenStream) -> syn::Result<proc_macro2::TokenStream> {
+        task_loop_logic(
+            attr,
+            syn::parse_quote! {
+                async fn scheduled(_state: Arc<BotState>) -> Result<()> { Ok(()) }
+            },
+        )
+    }
+
+    #[test]
+    fn task_time_lists_use_the_selected_timezone_and_keep_hooks() {
+        let expanded = expand_task(quote!(
+            times = ["18:30", "07:00", "07:00"],
+            timezone = "Europe/Berlin",
+            before_loop = before,
+            after_loop = after,
+            error = on_error
+        ))
+        .unwrap();
+        let text = expanded.to_string();
+        assert!(text.contains("TaskLoop :: at_times"));
+        assert!(text.contains("& [\"18:30\" , \"07:00\" , \"07:00\"]"));
+        assert!(text.contains("\"Europe/Berlin\""));
+        assert!(text.contains("configure_hooks"));
+        for hook in ["before", "after", "on_error"] {
+            assert!(text.contains(hook));
+        }
+        // Parsing the output proves the expansion remains a valid Rust item.
+        syn::parse2::<ItemFn>(expanded).unwrap();
+    }
+
+    #[test]
+    fn task_fixed_times_default_to_utc_and_single_time_stays_compatible() {
+        let list = expand_task(quote!(times = ["00:00", "23:59"]))
+            .unwrap()
+            .to_string();
+        assert!(list.contains("TaskLoop :: at_times"));
+        assert!(list.contains("\"UTC\""));
+        let single = expand_task(quote!(time = "07:00")).unwrap().to_string();
+        assert!(single.contains("TaskLoop :: daily_utc"));
+        assert!(!single.contains("at_times"));
+        let zoned = expand_task(quote!(time = "07:00", timezone = "America/New_York"))
+            .unwrap()
+            .to_string();
+        assert!(zoned.contains("TaskLoop :: at_times"));
+        assert!(zoned.contains("& [\"07:00\"]"));
+        assert!(zoned.contains("\"America/New_York\""));
+    }
+
+    #[test]
+    fn task_time_lists_reject_invalid_schedules_and_timezone_options() {
+        for attr in [
+            quote!(times = []),
+            quote!(times = "07:00"),
+            quote!(times = [700]),
+            quote!(times = ["24:00"]),
+            quote!(times = ["07:60"]),
+            quote!(times = ["7:00"]),
+            quote!(times = ["07:00:00"]),
+            quote!(times = ["０７:00"]),
+            quote!(times = ["07:00"], time = "08:00"),
+            quote!(times = ["07:00"], seconds = 30),
+            quote!(times = ["07:00"], timezone = "UTC", timezone = "UTC"),
+            quote!(times = ["07:00"], timezone = 0),
+            quote!(times = ["07:00"], timezone = ""),
+            quote!(seconds = 30, timezone = "UTC"),
+            quote!(timezone = "UTC"),
+            quote!(times = ["07:00"], unknown = "value"),
+        ] {
+            assert!(expand_task(attr.clone()).is_err(), "accepted {attr}");
+        }
+    }
 
     #[test]
     fn prefix_layout_rejects_unreachable_parameters() {

@@ -184,7 +184,7 @@ pub struct Bot {
     mention_prefix: bool,
     intents: Intents,
     shards: crate::client::sharding::ShardConfig,
-    shard_manager: tokio::sync::RwLock<Option<Arc<serenity::gateway::ShardManager>>>,
+    gateway: crate::client::telemetry::GatewayTelemetry,
     activity: Option<crate::model::Activity>,
     status: crate::model::Status,
     owner_ids: Vec<UserId>,
@@ -263,7 +263,7 @@ impl Bot {
             mention_prefix: true,
             intents: default_intents(),
             shards: crate::client::sharding::ShardConfig::default(),
-            shard_manager: tokio::sync::RwLock::new(None),
+            gateway: crate::client::telemetry::GatewayTelemetry::default(),
             activity: None,
             status: crate::model::Status::Online,
             owner_ids: Vec::new(),
@@ -321,11 +321,41 @@ impl Bot {
     /// Read-only snapshot of runners in this process, empty before startup.
     /// This does not imply that every runner is ready or connected.
     pub async fn shard_info(&self) -> crate::client::ShardInfo {
-        let manager = self.shard_manager.read().await.clone();
+        let manager = self.gateway.manager().await;
         match manager {
             Some(manager) => crate::client::sharding::inspect(&manager).await,
             None => crate::client::ShardInfo::default(),
         }
+    }
+
+    /// Latest per-shard heartbeat samples in this process, sorted by shard ID.
+    /// `None` on a runner means no measured acknowledgement; before startup the
+    /// list is empty. Other cluster processes and HTTP response times are excluded.
+    ///
+    /// ```no_run
+    /// use discord::prelude::*;
+    /// async fn inspect(bot: &Bot) {
+    ///     for shard in bot.latencies().await { println!("{shard}"); }
+    ///     let average: Option<Duration> = bot.latency().await;
+    ///     let limits: Option<SessionStartLimit> = bot.session_start_limit().await;
+    /// }
+    /// ```
+    pub async fn latencies(&self) -> Vec<crate::client::ShardLatency> {
+        self.gateway.latencies().await
+    }
+
+    /// Average of measured local shard latencies, or `None` without heartbeat data.
+    /// Missing samples are excluded. Fractional nanoseconds are truncated.
+    pub async fn latency(&self) -> Option<std::time::Duration> {
+        self.gateway.latency().await
+    }
+
+    /// Last startup session-limit snapshot, without locally estimated decrements.
+    /// `None` before the request succeeds; retained after shutdown and replaced
+    /// on a new run. A failed fetch leaves limits unknown in fixed-shard modes;
+    /// auto sharding requires a successful gateway response to choose its count.
+    pub async fn session_start_limit(&self) -> Option<crate::client::SessionStartLimit> {
+        self.gateway.session_start_limit().await
     }
 
     /// Register a task which starts automatically after the first Ready event.
@@ -425,6 +455,12 @@ impl Bot {
     /// Register a stateless persistent view factory before connecting.
     pub async fn add_persistent_view<V: crate::ui::runtime::InteractiveView + Default>(&self) {
         self.ui.add_persistent_view::<V>().await;
+    }
+
+    /// Register a dynamic custom-ID handler. Existing views take priority;
+    /// overlapping dynamic patterns use registration order (first match wins).
+    pub async fn add_dynamic_item(&self, item: crate::ui::DynamicItem) {
+        self.ui.add_dynamic_item(item).await;
     }
 
     /// Who counts as owner for `owner_only`. Default: fetched from Discord.
@@ -919,6 +955,7 @@ impl Bot {
             dynamic_prefix: self.dynamic_prefix.clone(),
             voice_manager: self.voice_manager.clone(),
             ui: self.ui.clone(),
+            gateway: self.gateway.clone(),
             case_insensitive: self.case_insensitive,
             mention_prefix: self.mention_prefix,
             owner_ids: self.owner_ids.clone(),
@@ -963,7 +1000,7 @@ impl Bot {
             builder
         };
         let mut client = builder.await.map_err(ApiError)?;
-        *self.shard_manager.write().await = Some(client.shard_manager.clone());
+        self.gateway.begin(&client.shard_manager).await;
 
         // Keep the signal waiter scoped to this run. In particular, a Ctrl-C
         // while auto-sharding fetches /gateway/bot must not be silently lost:
@@ -981,12 +1018,12 @@ impl Bot {
             std::io::Result::Ok(())
         };
         let result = tokio::select! {
-            result = shard_start.run(&mut client) => result,
+            result = shard_start.run(&mut client, &self.gateway) => result,
             stopped = shutdown => stopped.map_err(Into::into),
         };
         // A terminal error from one shard must also close its siblings.
         shards.shutdown_all().await;
-        *self.shard_manager.write().await = None;
+        self.gateway.finish().await;
         let _ = task_shutdown.send(true);
         for task in &task_cleanup {
             task.detach(&task_signal).await;
@@ -1056,6 +1093,7 @@ struct Dispatcher {
     dynamic_prefix: Option<PrefixResolver>,
     voice_manager: Option<Arc<crate::voice::VoiceManager>>,
     ui: crate::ui::runtime::UiRuntime,
+    gateway: crate::client::telemetry::GatewayTelemetry,
     case_insensitive: bool,
     mention_prefix: bool,
     owner_ids: Vec<UserId>,
@@ -1100,6 +1138,7 @@ impl Dispatcher {
                 let mut state = BotState::new(http, cache, owners);
                 state.voice = self.voice_manager.clone();
                 state.ui = self.ui.clone();
+                state.gateway = self.gateway.clone();
                 Arc::new(state)
             })
             .await
@@ -2701,6 +2740,7 @@ mod tests {
             dynamic_prefix: None,
             voice_manager: None,
             ui: crate::ui::runtime::UiRuntime::default(),
+            gateway: crate::client::telemetry::GatewayTelemetry::default(),
             case_insensitive,
             mention_prefix: true,
             owner_ids: vec![],

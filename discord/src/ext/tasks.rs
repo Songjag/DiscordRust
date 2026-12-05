@@ -4,6 +4,8 @@ use crate::{
     client::BotState,
     error::{Error, Result},
 };
+use chrono::{DateTime, NaiveTime, Offset, TimeZone, Utc};
+use chrono_tz::Tz;
 use std::{
     future::Future,
     pin::Pin,
@@ -25,10 +27,110 @@ pub type TaskErrorHandler =
 /// Predicate identifying callback errors that should retry with backoff.
 pub type ExceptionPredicate = fn(&Error) -> bool;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Schedule {
     Interval(Duration),
     DailyUtc(u32),
+    FixedTimes(FixedTimes),
+}
+
+#[derive(Clone)]
+struct FixedTimes {
+    times: Vec<NaiveTime>,
+    timezone: Tz,
+}
+
+impl FixedTimes {
+    fn new(times: &[&str], timezone: &str) -> Result<Self> {
+        let timezone = timezone
+            .parse()
+            .map_err(|_| Error::other("unknown IANA time zone"))?;
+        let mut times = times
+            .iter()
+            .map(|time| {
+                if time.len() != 5
+                    || time.as_bytes()[2] != b':'
+                    || !time
+                        .bytes()
+                        .enumerate()
+                        .all(|(i, b)| i == 2 || b.is_ascii_digit())
+                {
+                    return Err(Error::other(
+                        "fixed times must use HH:MM between 00:00 and 23:59",
+                    ));
+                }
+                NaiveTime::parse_from_str(time, "%H:%M")
+                    .map_err(|_| Error::other("fixed times must use HH:MM between 00:00 and 23:59"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if times.is_empty() {
+            return Err(Error::other("fixed-time list must not be empty"));
+        }
+        times.sort_unstable();
+        times.dedup();
+        Ok(Self { times, timezone })
+    }
+
+    fn next_after(&self, after: SystemTime) -> Result<SystemTime> {
+        let after = utc_from_system_time(after)?;
+        let offset = self
+            .timezone
+            .offset_from_utc_datetime(&after.naive_utc())
+            .fix();
+        let mut date = after
+            .naive_utc()
+            .checked_add_offset(offset)
+            .ok_or_else(|| Error::other("local time is outside the supported date range"))?
+            .date();
+        loop {
+            // `earliest` chooses only the first occurrence of a repeated wall time;
+            // nonexistent wall times are omitted for that local calendar day.
+            let next = self
+                .times
+                .iter()
+                .filter_map(|time| {
+                    self.timezone
+                        .from_local_datetime(&date.and_time(*time))
+                        .earliest()
+                })
+                .map(|time| time.with_timezone(&Utc))
+                .filter(|time| *time > after)
+                .min();
+            if let Some(next) = next {
+                return system_time_from_utc(next);
+            }
+            date = date.succ_opt().ok_or_else(|| {
+                Error::other("next fixed time is outside the supported date range")
+            })?;
+        }
+    }
+}
+
+fn utc_from_system_time(time: SystemTime) -> Result<DateTime<Utc>> {
+    let duration = match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => chrono::TimeDelta::from_std(duration),
+        Err(before) => chrono::TimeDelta::from_std(before.duration()).map(|duration| -duration),
+    }
+    .map_err(|_| Error::other("time is outside the supported date range"))?;
+    DateTime::<Utc>::UNIX_EPOCH
+        .checked_add_signed(duration)
+        .ok_or_else(|| Error::other("time is outside the supported date range"))
+}
+
+fn system_time_from_utc(time: DateTime<Utc>) -> Result<SystemTime> {
+    let duration = time.signed_duration_since(DateTime::<Utc>::UNIX_EPOCH);
+    let result = if duration < chrono::TimeDelta::zero() {
+        (-duration)
+            .to_std()
+            .ok()
+            .and_then(|value| UNIX_EPOCH.checked_sub(value))
+    } else {
+        duration
+            .to_std()
+            .ok()
+            .and_then(|value| UNIX_EPOCH.checked_add(value))
+    };
+    result.ok_or_else(|| Error::other("time is outside the system clock range"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -126,6 +228,46 @@ impl TaskLoop {
         ))
     }
 
+    /// Run daily at a nonempty list of `HH:MM` wall times in an IANA time zone.
+    ///
+    /// Duplicates are removed and input order does not matter. The first run waits
+    /// for a time strictly after startup; missed times are skipped, with midnight
+    /// interpreted in `timezone`. During DST, nonexistent times are skipped for
+    /// that day and repeated times run only at their earliest occurrence.
+    /// Use `"UTC"` for UTC, or `#[r#loop(times = ["07:00", "18:00"])]`, whose
+    /// default zone is UTC. Fixed schedules reject [`Self::change_interval`].
+    pub fn at_times(
+        name: impl Into<String>,
+        times: &[&str],
+        timezone: &str,
+        callback: TaskCallback,
+    ) -> Result<Self> {
+        Ok(Self::build(
+            name.into(),
+            Schedule::FixedTimes(FixedTimes::new(times, timezone)?),
+            callback,
+        ))
+    }
+
+    /// Compute the next fixed wall-clock time strictly after `after`.
+    ///
+    /// Returns `None` for relative intervals. This is a schedule preview, not the
+    /// current worker's retry deadline; use [`Self::next_iteration`] for that.
+    /// Returns an error if the clock is outside the supported date range.
+    pub fn next_scheduled_time(&self, after: SystemTime) -> Result<Option<SystemTime>> {
+        match &*self.0.schedule.borrow() {
+            Schedule::Interval(_) => Ok(None),
+            Schedule::DailyUtc(seconds) => FixedTimes {
+                times: vec![NaiveTime::from_num_seconds_from_midnight_opt(*seconds, 0)
+                    .ok_or_else(|| Error::other("invalid daily UTC time"))?],
+                timezone: chrono_tz::UTC,
+            }
+            .next_after(after)
+            .map(Some),
+            Schedule::FixedTimes(times) => times.next_after(after).map(Some),
+        }
+    }
+
     fn build(name: String, schedule: Schedule, callback: TaskCallback) -> Self {
         Self(Arc::new(Task {
             name,
@@ -185,7 +327,7 @@ impl TaskLoop {
                 *schedule = Schedule::Interval(period);
                 true
             }
-            Schedule::DailyUtc(_) => false,
+            Schedule::DailyUtc(_) | Schedule::FixedTimes(_) => false,
         }) {
             return Err(Error::other(
                 "cannot change a fixed UTC schedule to a relative interval",
@@ -387,13 +529,31 @@ async fn run_iterations(
     let mut retry = None;
     let mut backoff = Duration::from_secs(1);
     while *control.borrow() == Control::Run {
-        let selected = *schedule.borrow_and_update();
-        let deadline = retry.or_else(|| match selected {
-            Schedule::Interval(period) => finished.and_then(|at: Instant| at.checked_add(period)),
-            Schedule::DailyUtc(seconds) => {
-                Some(Instant::now() + daily_delay(SystemTime::now(), seconds))
+        let selected = schedule.borrow_and_update().clone();
+        let deadline = if retry.is_some() {
+            retry
+        } else {
+            match selected {
+                Schedule::Interval(period) => {
+                    finished.and_then(|at: Instant| at.checked_add(period))
+                }
+                Schedule::DailyUtc(seconds) => {
+                    Some(Instant::now() + daily_delay(SystemTime::now(), seconds))
+                }
+                Schedule::FixedTimes(times) => {
+                    let now = SystemTime::now();
+                    match times.next_after(now) {
+                        Ok(next) => {
+                            Some(Instant::now() + next.duration_since(now).unwrap_or_default())
+                        }
+                        Err(error) => {
+                            report(task, state, error).await;
+                            return;
+                        }
+                    }
+                }
             }
-        });
+        };
         if let Some(deadline) = deadline {
             task.progress.lock().unwrap().next = Some(deadline);
             tokio::select! {
@@ -615,6 +775,183 @@ mod tests {
             daily_delay(UNIX_EPOCH + Duration::from_secs(seven.into()), seven),
             Duration::from_secs(86_400)
         );
+    }
+
+    fn instant(value: &str) -> SystemTime {
+        system_time_from_utc(
+            DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .with_timezone(&Utc),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn fixed_times_utc_orders_deduplicates_and_crosses_midnight() {
+        let schedule = FixedTimes::new(&["18:00", "07:00", "07:00", "00:05"], "UTC").unwrap();
+        assert_eq!(schedule.times.len(), 3);
+        for (after, expected) in [
+            ("2026-12-05T06:59:59Z", "2026-12-05T07:00:00Z"),
+            ("2026-12-05T07:00:00Z", "2026-12-05T18:00:00Z"),
+            ("2026-12-05T07:00:00.001Z", "2026-12-05T18:00:00Z"),
+            ("2026-12-05T23:59:59Z", "2026-12-06T00:05:00Z"),
+        ] {
+            assert_eq!(
+                schedule.next_after(instant(after)).unwrap(),
+                instant(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_times_use_local_calendar_across_midnight() {
+        let schedule = FixedTimes::new(&["00:05"], "Asia/Ho_Chi_Minh").unwrap();
+        assert_eq!(
+            schedule
+                .next_after(instant("2026-12-05T16:59:59Z"))
+                .unwrap(),
+            instant("2026-12-05T17:05:00Z")
+        );
+        assert_eq!(
+            schedule
+                .next_after(instant("2026-12-05T17:05:00Z"))
+                .unwrap(),
+            instant("2026-12-06T17:05:00Z")
+        );
+    }
+
+    #[test]
+    fn fixed_times_skip_nonexistent_dst_time() {
+        let schedule = FixedTimes::new(&["02:30"], "America/New_York").unwrap();
+        assert_eq!(
+            schedule
+                .next_after(instant("2026-03-08T05:00:00Z"))
+                .unwrap(),
+            instant("2026-03-09T06:30:00Z")
+        );
+        let schedule = FixedTimes::new(&["02:30", "03:30"], "America/New_York").unwrap();
+        assert_eq!(
+            schedule
+                .next_after(instant("2026-03-08T05:00:00Z"))
+                .unwrap(),
+            instant("2026-03-08T07:30:00Z")
+        );
+    }
+
+    #[test]
+    fn fixed_times_run_ambiguous_dst_time_only_once() {
+        let schedule = FixedTimes::new(&["01:30"], "America/New_York").unwrap();
+        assert_eq!(
+            schedule
+                .next_after(instant("2026-11-01T04:00:00Z"))
+                .unwrap(),
+            instant("2026-11-01T05:30:00Z")
+        );
+        // At and between the two 01:30 occurrences, the second is still skipped.
+        for after in [
+            "2026-11-01T05:30:00Z",
+            "2026-11-01T06:00:00Z",
+            "2026-11-01T06:30:00Z",
+        ] {
+            assert_eq!(
+                schedule.next_after(instant(after)).unwrap(),
+                instant("2026-11-02T06:30:00Z")
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_times_reject_invalid_lists_and_timezones() {
+        for times in [
+            vec![],
+            vec!["24:00"],
+            vec!["12:60"],
+            vec!["7:00"],
+            vec!["07:00:00"],
+            vec![" 7:00"],
+            vec!["x:yzz"],
+            vec!["07:00", "nope"],
+        ] {
+            assert!(FixedTimes::new(&times, "UTC").is_err(), "{times:?}");
+        }
+        assert!(FixedTimes::new(&["07:00"], "Made/Up").is_err());
+    }
+
+    #[test]
+    fn fixed_time_preview_preserves_interval_and_daily_apis() {
+        let callback: TaskCallback = Arc::new(|_| Box::pin(async { Ok(()) }));
+        let task =
+            TaskLoop::at_times("zoned", &["07:00", "18:00"], "UTC", callback.clone()).unwrap();
+        assert_eq!(
+            task.next_scheduled_time(instant("2026-12-05T08:00:00Z"))
+                .unwrap(),
+            Some(instant("2026-12-05T18:00:00Z"))
+        );
+        assert!(task.change_interval(Duration::from_secs(1)).is_err());
+        let daily = TaskLoop::daily_utc("daily", 7, 0, callback.clone()).unwrap();
+        assert_eq!(
+            daily
+                .next_scheduled_time(instant("2026-12-05T08:00:00Z"))
+                .unwrap(),
+            Some(instant("2026-12-06T07:00:00Z"))
+        );
+        let interval = TaskLoop::new("interval", Duration::from_secs(1), callback).unwrap();
+        assert_eq!(interval.next_scheduled_time(UNIX_EPOCH).unwrap(), None);
+    }
+
+    #[test]
+    fn fixed_times_support_pre_epoch_clocks() {
+        let schedule = FixedTimes::new(&["00:00"], "UTC").unwrap();
+        assert_eq!(
+            schedule
+                .next_after(instant("1969-12-31T23:59:59.999Z"))
+                .unwrap(),
+            UNIX_EPOCH
+        );
+        let daily =
+            TaskLoop::daily_utc("daily", 0, 0, Arc::new(|_| Box::pin(async { Ok(()) }))).unwrap();
+        assert_eq!(
+            daily
+                .next_scheduled_time(instant("1969-12-31T23:59:59.999Z"))
+                .unwrap(),
+            Some(UNIX_EPOCH)
+        );
+    }
+
+    #[tokio::test]
+    async fn fixed_time_worker_waits_for_first_run_and_stops() {
+        use chrono::Timelike;
+        let after = utc_from_system_time(SystemTime::now()).unwrap();
+        let later = format!("{:02}:00", (after.hour() + 12) % 24);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let task = TaskLoop::at_times(
+            "wait",
+            &[&later],
+            "UTC",
+            Arc::new({
+                let calls = calls.clone();
+                move |_| {
+                    let calls = calls.clone();
+                    Box::pin(async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                }
+            }),
+        )
+        .unwrap();
+        let (_tx, rx) = watch::channel(false);
+        task.ready(state(), rx).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while task.next_iteration().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(task.stop().await);
+        assert!(!task.is_running());
     }
 
     #[test]

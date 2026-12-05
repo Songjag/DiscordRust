@@ -14,6 +14,7 @@
 //! Enable Message Content + Server Members intents in the Developer Portal.
 
 mod voice_idle;
+mod voice_stream;
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -612,9 +613,231 @@ async fn daily_demo(_state: Arc<BotState>) -> Result<()> {
     Ok(())
 }
 
+static FIXED_TIME_DEMO: std::sync::Mutex<Option<TaskLoop>> = std::sync::Mutex::new(None);
+
+#[r#loop(times = ["07:00", "18:00", "07:00"], timezone = "Asia/Ho_Chi_Minh")]
+async fn fixed_time_demo(_state: Arc<BotState>) -> Result<()> {
+    eprintln!(
+        "Part 14 fixed-time task fired at {:?}",
+        std::time::SystemTime::now()
+    );
+    Ok(())
+}
+
+#[command(
+    name = "task-times",
+    description = "Inspect/start/stop the fixed-time task demo"
+)]
+async fn task_times(ctx: Context) -> Result<()> {
+    let task = FIXED_TIME_DEMO
+        .lock()
+        .map_err(|_| Error::other("fixed-time demo lock unavailable"))?
+        .clone()
+        .ok_or_else(|| Error::other("fixed-time demo not registered"))?;
+    match ctx.args().trim() {
+        "start" => {
+            task.start().await;
+        }
+        "stop" => {
+            task.stop().await;
+        }
+        "" | "status" => {}
+        _ => {
+            return ctx
+                .respond("Usage: `!task-times [status|start|stop]`")
+                .await
+        }
+    }
+    let next = task
+        .next_scheduled_time(std::time::SystemTime::now())?
+        .ok_or_else(|| Error::other("expected a fixed-time schedule"))?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Error::other("expected a future date"))?
+        .as_secs();
+    ctx.respond(format!(
+        "07:00 + 18:00 Asia/Ho_Chi_Minh (duplicate 07:00 runs once); running={}, attempts={}; next wall time <t:{next}:F>. Callback logs to the console.",
+        task.is_running(), task.count()
+    )).await
+}
+
+#[command(
+    name = "utils-demo",
+    description = "Show lookup, text escaping and timestamp helpers"
+)]
+async fn utils_demo(ctx: Context) -> Result<()> {
+    use discord::utils::{self, TimestampStyle};
+    let items = [("alpha", 10), ("beta", 20), ("beta", 30)];
+    let found = utils::get(&items, |item| item.0, "beta")
+        .ok_or_else(|| Error::other("demo lookup failed"))?;
+    let input = if ctx.args().trim().is_empty() {
+        "**nested _markdown_** @everyone <@1>"
+    } else {
+        ctx.args()
+    };
+    let escaped = utils::escape_markdown(&utils::escape_mentions(input));
+    let boundary = utils::time_snowflake(utils::utcnow(), false)?;
+    let created = utils::format_dt(
+        utils::snowflake_time(boundary),
+        Some(TimestampStyle::Relative),
+    );
+    ctx.respond(format!(
+        "First beta value: {}\nEscaped text: {escaped}\nSynthetic snowflake lower boundary: {boundary}; time: {created}",
+        found.1
+    )).await
+}
+
+#[command(
+    name = "dynamic-demo",
+    description = "Send a button with a personalized dynamic custom ID"
+)]
+async fn dynamic_demo(ctx: Context) -> Result<()> {
+    use discord::ui::components_v2::{ActionRow, ComponentsV2, TextDisplay};
+    use discord::ui::Button;
+    let custom_id = format!("part14:{}:1", ctx.author().id);
+    let layout = ComponentsV2::new()
+        .component(TextDisplay::new(
+            "Only the command author can use this dynamic button.",
+        ))
+        .component(ActionRow::new().button(Button::new(custom_id).label("Show count 1")));
+    ctx.send_components_v2(layout).await?;
+    Ok(())
+}
+
+#[command(
+    name = "components-v2",
+    description = "Show Components V2 layout and display blocks"
+)]
+async fn components_v2(ctx: Context) -> Result<()> {
+    use discord::ui::components_v2::{
+        ActionRow, ComponentsV2, Container, FileDisplay, MediaGallery, MediaGalleryItem, Section,
+        Separator, TextDisplay, Thumbnail,
+    };
+    use discord::ui::Button;
+    let custom_id = format!("part14:{}:2", ctx.author().id);
+    let layout = ComponentsV2::new()
+        .component(
+            Container::new()
+                .accent_color(Color::GREEN)
+                .component(TextDisplay::new("# Part 14 Components V2"))
+                .component(
+                    Section::new(Thumbnail::new(
+                        "https://cdn.discordapp.com/embed/avatars/0.png",
+                    ))
+                    .text("A section combines text and a thumbnail accessory."),
+                )
+                .component(Separator::new())
+                .component(
+                    MediaGallery::new().item(
+                        MediaGalleryItem::new("https://cdn.discordapp.com/embed/avatars/1.png")
+                            .description("Discord avatar displayed in the media gallery"),
+                    ),
+                )
+                .component(ActionRow::new().button(Button::new(custom_id).label("Show count 2"))),
+        )
+        .component(FileDisplay::new("part14.txt"))
+        .attachment(
+            b"DiscordRust Part 14 Components V2 attachment demo\n".to_vec(),
+            "part14.txt",
+        );
+    ctx.send_components_v2(layout).await?;
+    Ok(())
+}
+
 #[r#loop(seconds = 60, before_loop = before_background, after_loop = after_background, error = background_error)]
 async fn demo_background_task(_state: Arc<BotState>) -> Result<()> {
     Ok(())
+}
+
+#[command(
+    name = "shard-stats",
+    description = "Show local heartbeat latencies and startup session limits"
+)]
+async fn shard_stats(ctx: Context) -> Result<()> {
+    let shards = ctx.state().latencies().await;
+    let average = ctx
+        .state()
+        .latency()
+        .await
+        .map(|value| format!("{:.3} ms", value.as_secs_f64() * 1000.0))
+        .unwrap_or_else(|| "no heartbeat data".into());
+    let mut lines = vec![format!("Average of measured local shards: {average}")];
+    if shards.is_empty() {
+        lines.push("No local shard runners.".into());
+    }
+    lines.extend(shards.into_iter().map(|shard| shard.to_string()));
+    match ctx.state().session_start_limit().await {
+        Some(limit) => {
+            let reset = limit
+                .reset_at
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|time| format!("<t:{}:F>", time.as_secs()))
+                .unwrap_or_else(|| "unknown reset time".into());
+            lines.push(format!("Session starts (startup snapshot): {}/{} remaining; reset {reset}; max concurrency {}.",
+                limit.remaining, limit.total, limit.max_concurrency));
+        }
+        None => lines
+            .push("Session start limit: unavailable (no successful startup observation).".into()),
+    }
+    // Keep the full list readable even on a bot with many local shards.
+    let mut page = String::new();
+    for line in lines {
+        if page.len() + line.len() + 1 > 1800 {
+            ctx.send(std::mem::take(&mut page)).await?;
+        }
+        page.push_str(&line);
+        page.push('\n');
+    }
+    if !page.is_empty() {
+        ctx.send(page).await?;
+    }
+    Ok(())
+}
+
+#[command(name = "stream-demo", check = checks::guild_only(), description = "Queue a generated three-second audio stream")]
+async fn stream_demo(ctx: Context) -> Result<()> {
+    let call = ctx.join_voice().await?;
+    let source = discord::voice::AudioSource::reader("440 Hz generated WAV", voice_stream::tone());
+    let position = call.enqueue_source(source).await?;
+    ctx.respond(format!("Generated stream position {position} (0 = started). Use !queue, !pause, !resume, !skip or !stop as usual.")).await
+}
+
+#[command(name = "receive-demo", check = checks::guild_only(), description = "Toggle per-speaker decoded audio logging")]
+async fn receive_demo(ctx: Context) -> Result<()> {
+    match ctx.args().trim() {
+        "on" => {
+            let call = ctx.join_voice().await?;
+            // A bounded worker keeps logging outside Songbird's event task.
+            let (tx, mut frames) = tokio::sync::mpsc::channel::<discord::voice::VoiceFrame>(64);
+            tokio::spawn(async move {
+                let mut counts = std::collections::HashMap::<u32, usize>::new();
+                while let Some(frame) = frames.recv().await {
+                    let count = counts.entry(frame.ssrc).or_default();
+                    if *count % 50 == 0 {
+                        eprintln!("[voice receive] guild={} speaker={:?} ssrc={} samples={} rate={} channels={}",
+                            frame.guild_id, frame.user_id, frame.ssrc, frame.samples.len(), frame.sample_rate, frame.channels);
+                    }
+                    *count = count.wrapping_add(1);
+                }
+            });
+            call.set_audio_receive(move |frame| {
+                // Drop excess telemetry when the worker cannot keep up.
+                let _ = tx.try_send(frame);
+            })
+            .await?;
+            ctx.respond("Audio receive enabled; per-speaker telemetry is logged to the console. Use !receive-demo off to disable.").await
+        }
+        "off" => {
+            ctx.voice_call()?.disable_audio_receive().await?;
+            ctx.respond("Audio receive disabled; playback continues.")
+                .await
+        }
+        "" | "status" => {
+            let receiving = ctx.voice_call()?.is_receiving_audio().await;
+            ctx.respond(format!("Audio receive registered: {receiving}"))
+                .await
+        }
+        _ => ctx.respond("Usage: !receive-demo [on|off|status]").await,
+    }
 }
 
 // ── Ported from the previous dcr/test: music queue, guild-admin roles,
@@ -641,11 +864,15 @@ async fn play(ctx: Context) -> Result<()> {
 #[command(check = checks::guild_only(), description = "Show the current and waiting tracks")]
 async fn queue(ctx: Context) -> Result<()> {
     let call = ctx.voice_call()?;
-    let label = |path: &std::path::Path| -> String {
-        path.display().to_string().chars().take(150).collect()
+    let label = |source: &discord::voice::VoiceSource| -> String {
+        let text = match source {
+            discord::voice::VoiceSource::File(path) => path.display().to_string(),
+            discord::voice::VoiceSource::Stream(label) => format!("stream: {label}"),
+        };
+        text.chars().take(150).collect()
     };
-    let current = call.now_playing().await;
-    let waiting = call.queue().await;
+    let current = call.now_playing_source().await;
+    let waiting = call.queue_sources().await;
     let mut lines = vec![match current {
         Some(path) => format!("Now playing: `{}`", label(&path)),
         None => "Nothing playing.".to_owned(),
@@ -841,8 +1068,36 @@ async fn setup(bot: &mut Bot) -> Result<()> {
     task.change_interval(std::time::Duration::from_secs(90))?;
     bot.add_task(task)?;
     bot.add_task(daily_demo()?)?;
+    let fixed = fixed_time_demo()?;
+    bot.add_task(fixed.clone())?;
+    *FIXED_TIME_DEMO
+        .lock()
+        .map_err(|_| Error::other("fixed-time demo lock unavailable"))? = Some(fixed);
     bot.add_context_menu(user_info())?;
     bot.add_context_menu(message_info())?;
+    bot.add_dynamic_item(discord::ui::DynamicItem::new(
+        r"^part14:(?<user>[0-9]+):(?<count>[0-9]+)$",
+        |ctx: Context, captures: discord::ui::DynamicMatch| async move {
+            let owner = captures
+                .name("user")
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| Error::other("invalid dynamic button owner"))?;
+            if owner != ctx.author().id.get() {
+                return ctx
+                    .respond("This button belongs to the command author.")
+                    .await;
+            }
+            let count = captures
+                .name("count")
+                .ok_or_else(|| Error::other("missing dynamic button count"))?;
+            ctx.respond(format!(
+                "Dynamic count: {count}; custom_id={}",
+                captures.custom_id()
+            ))
+            .await
+        },
+    )?)
+    .await;
     for command in [
         ping(),
         myip(),
@@ -853,6 +1108,13 @@ async fn setup(bot: &mut Bot) -> Result<()> {
         display(),
         info(),
         daily(),
+        task_times(),
+        utils_demo(),
+        dynamic_demo(),
+        components_v2(),
+        stream_demo(),
+        receive_demo(),
+        shard_stats(),
         ask(),
         panel(),
         join(),
@@ -1921,7 +2183,18 @@ mod tests {
 
         assert!(bot.get_command("join").await.is_some());
         assert!(bot.get_command("leave").await.is_some());
-        for command in ["format-line", "number-list", "display"] {
+        for command in [
+            "format-line",
+            "number-list",
+            "display",
+            "task-times",
+            "utils-demo",
+            "dynamic-demo",
+            "components-v2",
+            "stream-demo",
+            "receive-demo",
+            "shard-stats",
+        ] {
             assert!(bot.get_command(command).await.is_some());
         }
         assert!(bot

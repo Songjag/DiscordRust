@@ -72,6 +72,7 @@ pub mod interaction;
 pub mod model;
 pub mod prelude;
 pub mod ui;
+pub mod utils;
 pub mod voice;
 pub mod webhook;
 
