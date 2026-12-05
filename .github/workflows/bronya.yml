@@ -67,6 +67,27 @@ jobs:
           } > "$PROMPT_FILE"
           echo "PROMPT_FILE=$PROMPT_FILE" >> "$GITHUB_ENV"
 
+      - name: Read the full issue thread
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          {
+            echo
+            echo "Full comment thread on this issue (oldest first):"
+            gh issue view "$ISSUE_NUMBER" --json comments \
+              --jq '.comments[] | "@\(.author.login): \(.body)"'
+          } >> "$PROMPT_FILE"
+
+      - name: Reply that the task was received
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body "Bronya đã nhận task và đang xử lý. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
       # The agent's brain: NVIDIA NIM (the user's own API key,
       # kept in the NVIDIA_API_KEY repository secret) driven by
       # the open-source OpenCode CLI.
@@ -119,3 +140,24 @@ jobs:
             --title "automated changes (run ${{ github.run_id }})" \
             --body "Opened automatically. Trigger: ${{ github.event_name }}. Please review carefully before merging." \
             --head "$BRANCH"
+
+      - name: Reply with the result
+        if: success() && github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          PR_URL="$(gh pr list --head "bronya/task-${{ github.run_id }}" --json url --jq '.[0].url')"
+          if [ -n "$PR_URL" ]; then
+            gh issue comment "$ISSUE_NUMBER" --body "Đã xong, PR đang chờ bạn review: $PR_URL"
+          else
+            gh issue comment "$ISSUE_NUMBER" --body "Run hoàn tất nhưng không có thay đổi nào để mở PR."
+          fi
+
+      - name: Reply on failure
+        if: failure() && github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body "Run này đã thất bại. Xem log tại: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
