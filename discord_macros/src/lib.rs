@@ -5,6 +5,8 @@
 //! `#[view]`, `#[button]`, `#[select]`, `#[modal]`, `#[event]`,
 //! `#[listener]`, `#[check]`, `#[on_error]`, `#[setup]`, derive `Choices`.
 
+#![warn(missing_docs)]
+
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
@@ -195,8 +197,8 @@ struct CmdAttrs {
 /// Locale codes Discord accepts for command/option localizations.
 const DISCORD_LOCALES: &[&str] = &[
     "id", "da", "de", "en-GB", "en-US", "es-ES", "es-419", "fr", "hr", "it", "lt", "hu", "nl",
-    "no", "pl", "pt-BR", "ro", "fi", "sv-SE", "vi", "tr", "cs", "el", "bg", "ru", "uk", "hi",
-    "th", "zh-CN", "ja", "zh-TW", "ko",
+    "no", "pl", "pt-BR", "ro", "fi", "sv-SE", "vi", "tr", "cs", "el", "bg", "ru", "uk", "hi", "th",
+    "zh-CN", "ja", "zh-TW", "ko",
 ];
 
 /// Parse a `locale=text; locale=text` localization list, as used by
@@ -676,6 +678,8 @@ fn build_check_cooldown_with_key(
 
 // ── #[command] ───────────────────────────────────────────────────────────────
 
+/// Define a prefix-command constructor from an async handler receiving `Context`.
+/// Arguments use prefix converters; register the result with `Bot::add_command`.
 #[proc_macro_attribute]
 pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = proc_macro2::TokenStream::from(attr);
@@ -684,7 +688,12 @@ pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
     if let Some(message) = &attrs.localization_error {
         return quote! { compile_error!(#message); #func }.into();
     }
-    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait, None);
+    let max_concurrency_call = max_concurrency_call(
+        attrs.max_concurrency,
+        attrs.concurrency_per.as_deref(),
+        attrs.concurrency_wait,
+        None,
+    );
 
     let fn_name = &func.sig.ident;
     let fn_vis = &func.vis;
@@ -1128,6 +1137,8 @@ fn strip_param_attrs(func: &mut ItemFn) {
 
 // ── #[slash] ─────────────────────────────────────────────────────────────────
 
+/// Define a slash-command constructor with typed options and optional `#[param]` metadata.
+/// Register the result with `Bot::add_slash` or a slash-command group.
 #[proc_macro_attribute]
 pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = proc_macro2::TokenStream::from(attr);
@@ -1164,7 +1175,12 @@ pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
             .map(|(locale, text)| quote!((#locale.to_string(), #text.to_string())));
         quote!(.localizations(::std::vec![#(#name_pairs),*], ::std::vec![#(#description_pairs),*]))
     };
-    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait, None);
+    let max_concurrency_call = max_concurrency_call(
+        attrs.max_concurrency,
+        attrs.concurrency_per.as_deref(),
+        attrs.concurrency_wait,
+        None,
+    );
 
     let cooldown = attrs.cooldown.as_ref().map(|spec| {
         quote! {
@@ -1258,7 +1274,8 @@ pub fn context_menu(attr: TokenStream, item: TokenStream) -> TokenStream {
             });
         } else if meta.path.is_ident("name_localizations") {
             let text = meta.value()?.parse::<syn::LitStr>()?.value();
-            name_localizations = parse_localizations(&text).map_err(|message| meta.error(message))?;
+            name_localizations =
+                parse_localizations(&text).map_err(|message| meta.error(message))?;
         } else {
             return Err(meta.error("expected name, kind or name_localizations"));
         }
@@ -1307,6 +1324,8 @@ pub fn context_menu(attr: TokenStream, item: TokenStream) -> TokenStream {
 // ── #[hybrid] ────────────────────────────────────────────────────────────────
 // Generates BOTH a prefix Command AND a SlashCommand with the same callback.
 
+/// Define prefix and slash constructors from one handler (`name()` and `name_slash()`).
+/// Register both through the bot to share their cooldown and concurrency limits.
 #[proc_macro_attribute]
 pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = proc_macro2::TokenStream::from(attr);
@@ -1359,7 +1378,12 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
             .map(|(locale, text)| quote!((#locale.to_string(), #text.to_string())));
         quote!(.localizations(::std::vec![#(#name_pairs),*], ::std::vec![#(#description_pairs),*]))
     };
-    let max_concurrency_call = max_concurrency_call(attrs.max_concurrency, attrs.concurrency_per.as_deref(), attrs.concurrency_wait, Some(&hybrid_key));
+    let max_concurrency_call = max_concurrency_call(
+        attrs.max_concurrency,
+        attrs.concurrency_per.as_deref(),
+        attrs.concurrency_wait,
+        Some(&hybrid_key),
+    );
 
     let cooldown = build_check_cooldown_with_key(&None, &attrs.cooldown, Some(&hybrid_key));
 
@@ -1452,6 +1476,8 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
 // On struct: marker (pass-through).
 // On impl: generates Cog trait implementation (merges old #[cog_impl]).
 
+/// Turn an impl block into a cog bundling commands, listeners, state, and lifecycle hooks.
+/// Use `group = "name"` to collect its slash commands in a group, then call `Bot::add_cog`.
 #[proc_macro_attribute]
 pub fn cog(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut group = None;
@@ -1993,7 +2019,12 @@ fn event_spec(name: &str, arity: usize, span: Span) -> syn::Result<EventSpec> {
                 quote!(guild_id: ::discord::model::GuildId),
                 quote!(application_id: Option<::discord::model::ApplicationId>),
             ],
-            vec![quote!(ctx), quote!(integration_id), quote!(guild_id), quote!(application_id)],
+            vec![
+                quote!(ctx),
+                quote!(integration_id),
+                quote!(guild_id),
+                quote!(application_id),
+            ],
             quote!(),
         ),
         "on_webhook_update" => (
@@ -2051,7 +2082,12 @@ fn event_spec(name: &str, arity: usize, span: Span) -> syn::Result<EventSpec> {
                 quote!(multiple_deleted_messages_ids: Vec<::discord::model::MessageId>),
                 quote!(guild_id: Option<::discord::model::GuildId>),
             ],
-            vec![quote!(ctx), quote!(channel_id), quote!(multiple_deleted_messages_ids), quote!(guild_id)],
+            vec![
+                quote!(ctx),
+                quote!(channel_id),
+                quote!(multiple_deleted_messages_ids),
+                quote!(guild_id),
+            ],
             quote!(),
         ),
         "on_reaction_remove_all" => (
@@ -2061,7 +2097,11 @@ fn event_spec(name: &str, arity: usize, span: Span) -> syn::Result<EventSpec> {
                 quote!(channel_id: ::discord::model::ChannelId),
                 quote!(removed_from_message_id: ::discord::model::MessageId),
             ],
-            vec![quote!(ctx), quote!(channel_id), quote!(removed_from_message_id)],
+            vec![
+                quote!(ctx),
+                quote!(channel_id),
+                quote!(removed_from_message_id),
+            ],
             quote!(),
         ),
         "on_reaction_remove_emoji" => (
@@ -2272,7 +2312,13 @@ fn event_spec(name: &str, arity: usize, span: Span) -> syn::Result<EventSpec> {
                 quote!(id: ::discord::model::ChannelId),
                 quote!(guild_id: ::discord::model::GuildId),
             ],
-            vec![quote!(ctx), quote!(old), quote!(status), quote!(id), quote!(guild_id)],
+            vec![
+                quote!(ctx),
+                quote!(old),
+                quote!(status),
+                quote!(id),
+                quote!(guild_id),
+            ],
             quote!(),
         ),
         "on_entitlement_create" => (
@@ -3047,6 +3093,8 @@ fn view_impl(
 
 // ── #[view] ───────────────────────────────────────────────────────────────────
 
+/// Implement an interactive view from methods marked `#[button]` and `#[select]`.
+/// Supports a timeout in seconds or `persistent` views reconstructed from `Default`.
 #[proc_macro_attribute]
 pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     if let Ok(input) = syn::parse::<ItemImpl>(item.clone()) {
@@ -3209,6 +3257,8 @@ fn modal_impl(mut input: ItemImpl) -> syn::Result<proc_macro2::TokenStream> {
 
 // ── #[modal] ──────────────────────────────────────────────────────────────────
 
+/// Define a modal form on a struct, or its submit handler on an impl block.
+/// Struct fields use `#[input]`; open the completed form with `Context::open_modal`.
 #[proc_macro_attribute]
 pub fn modal(attr: TokenStream, item: TokenStream) -> TokenStream {
     if let Ok(input) = syn::parse::<ItemStruct>(item.clone()) {
@@ -3226,6 +3276,8 @@ pub fn modal(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 // ── Marker attributes ────────────────────────────────────────────────────────
 
+/// Adapt a named gateway-event function into a handler constructor.
+/// Register it with `Bot::event_handler` or `Bot::add_listener`.
 #[proc_macro_attribute]
 pub fn event(attr: TokenStream, item: TokenStream) -> TokenStream {
     standalone_event(attr, item)
@@ -3233,26 +3285,33 @@ pub fn event(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Preserve a check function as a marker; configure the check explicitly on a command or bot.
 #[proc_macro_attribute]
 pub fn check(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// Preserve the annotated item as a marker without installing a rate limit.
+/// Configure limits with `cooldown = "1/5, per = user"` on a command attribute instead.
 #[proc_macro_attribute]
 pub fn cooldown(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// Preserve an error-handler function; install it with `Bot::on_error` or `error = handler`.
 #[proc_macro_attribute]
 pub fn on_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// Preserve a setup function; call it explicitly before running the bot.
 #[proc_macro_attribute]
 pub fn setup(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// Adapt a standalone gateway listener, or mark a listener method inside `#[cog]`.
+/// Standalone constructors must be registered with the bot explicitly.
 #[proc_macro_attribute]
 pub fn listener(attr: TokenStream, item: TokenStream) -> TokenStream {
     standalone_event(attr, item)
@@ -3260,21 +3319,29 @@ pub fn listener(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Preserve the annotated item as a marker without creating a command group.
+/// Build groups explicitly with `CommandGroup` or `SlashCommandGroup`.
 #[proc_macro_attribute]
 pub fn group(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// Mark a button callback inside `#[view]`, which consumes its label, style, and row options.
+/// Outside a view this marker preserves the item unchanged.
 #[proc_macro_attribute]
 pub fn button(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// Mark a select callback inside `#[view]`, which consumes its menu metadata and options.
+/// Outside a view this marker preserves the item unchanged.
 #[proc_macro_attribute]
 pub fn select(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// Mark a modal field with label, style, and validation metadata for `#[modal]`.
+/// The modal macro consumes this field attribute; this standalone macro preserves its input.
 #[proc_macro_attribute]
 pub fn input(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
@@ -3827,7 +3894,9 @@ mod tests {
             })
             .collect();
         let (options, extracts) = slash_params(&params).unwrap();
-        assert!(options[0].to_string().contains("SlashParameter :: new :: < String >"));
+        assert!(options[0]
+            .to_string()
+            .contains("SlashParameter :: new :: < String >"));
         assert!(options[1]
             .to_string()
             .contains("SlashParameter :: new :: < Option < String > >"));

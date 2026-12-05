@@ -108,7 +108,6 @@ pub(crate) async fn inspect(manager: &serenity::gateway::ShardManager) -> ShardI
 }
 
 #[cfg(test)]
-#[allow(missing_docs)]
 mod tests {
     use super::*;
 

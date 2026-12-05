@@ -130,6 +130,7 @@ pub struct ResponseState {
 }
 
 impl ResponseState {
+    /// Create response state for an interaction that has not yet been acknowledged.
     pub fn new() -> Self {
         Self::default()
     }
@@ -157,6 +158,7 @@ pub struct AppCommandInteraction {
 }
 
 impl AppCommandInteraction {
+    /// Wrap a raw Serenity command interaction and its gateway context.
     pub fn new(inner: CommandInteraction, ctx: serenity::client::Context) -> Self {
         Self {
             inner,

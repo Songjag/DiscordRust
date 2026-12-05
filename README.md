@@ -9,7 +9,7 @@
 ![Version](https://img.shields.io/badge/version-0.1.0--pre-7C3AED)
 ![Rust](https://img.shields.io/badge/Rust-edition%202021-000000?logo=rust&logoColor=white)
 ![serenity](https://img.shields.io/badge/serenity-0.12.5-5865F2)
-![Tests](https://img.shields.io/badge/tests-126%20passing-57F287)
+![Tests](https://img.shields.io/badge/tests-132%20passing-57F287)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 [Features](#-features) · [Installation](#-installation) · [Quick start](#-quick-start) · [Project structure](#-project-structure) · [Documentation](#-documentation)
@@ -25,6 +25,8 @@
 No builder soup, no boilerplate registration code. You declare commands with attributes, the framework wires everything up — parsing, checks, cooldowns, syncing — and your handler just does its job:
 
 ```rust
+use discord::prelude::*;
+
 #[command]
 async fn ping(ctx: Context) -> Result<()> {
     ctx.send("Pong!").await?;
@@ -34,7 +36,7 @@ async fn ping(ctx: Context) -> Result<()> {
 
 The public API uses framework-owned types (`Embed`, `Color`, option builders) instead of raw serenity builders, so day-to-day bot code never has to fight the underlying library.
 
-> **Status:** pre-release. v0.1.0 is in preparation — the API is stabilizing but may still change between commits. Not on crates.io yet; see [Installation](#-installation) for how to use it today.
+> **Status:** pre-release. v0.1.0 is in preparation — the public API is frozen for v0.1.0; only bug fixes are planned before release. Not on crates.io yet; see [Installation](#-installation) for how to use it today.
 
 ## 🚀 Features
 
@@ -51,7 +53,7 @@ The public API uses framework-owned types (`Embed`, `Color`, option builders) in
 - Typed slash parameters, including enum parameters via `#[param(choices = [...])]`
 
 **Events**
-- 78 gateway events forwarded as simple async handlers, plus a raw-event hook for everything else
+- 78 gateway events plus a raw-event hook, exposed as async handlers
 
 **Voice**
 - Join/leave, playback with a music queue, powered by songbird with DAVE support
@@ -127,6 +129,9 @@ More complete examples live in the repo:
 
 | Example | What it shows |
 | --- | --- |
+| [`discord/examples/basic_bot.rs`](discord/examples/basic_bot.rs) | Minimal prefix and slash ping bot |
+| [`discord/examples/cog_bot.rs`](discord/examples/cog_bot.rs) | Two cogs organizing prefix and slash commands |
+| [`discord/examples/music_bot.rs`](discord/examples/music_bot.rs) | Join, play an operator-selected local audio file, and leave |
 | [`discord/examples/full_bot.rs`](discord/examples/full_bot.rs) | A full-featured bot in one file |
 | [`discord/examples/clear_commands.rs`](discord/examples/clear_commands.rs) | Clearing stale slash commands without starting the gateway |
 | [`dcr/test/`](dcr/test/) | The comprehensive test bot exercising the whole framework |
@@ -141,14 +146,14 @@ DiscordRust/
 │   │   ├── client/          # The Bot builder and dispatchers
 │   │   ├── ext/commands/    # Prefix commands, cogs, checks, cooldowns,
 │   │   │                    # max-concurrency, context helpers
-│   │   ├── gateway/         # Event forwarding (78 events + raw hook)
+│   │   ├── gateway/         # Event forwarding (78 gateway events plus a raw-event hook)
 │   │   ├── http/            # HTTP client wrapper
 │   │   ├── interaction/     # Interaction plumbing
 │   │   ├── model/           # Framework-owned types: Embed, Color, …
 │   │   ├── ui/              # Views, buttons, select menus, modals
 │   │   ├── voice.rs         # Voice & music (songbird)
 │   │   └── prelude.rs       # Everything a bot needs, one glob import away
-│   └── examples/            # full_bot, clear_commands
+│   └── examples/            # basic_bot, cog_bot, music_bot, full_bot, clear_commands
 ├── discord_macros/          # Proc macros: #[command], #[slash],
 │                            # #[hybrid], #[cog], #[param], …
 ├── dcr/test/                # Demo / test bot (detached workspace)
@@ -182,12 +187,12 @@ Built on the shoulders of:
 
 ## 📄 License
 
-Licensed under either of
+The package metadata currently declares either of
 
 - Apache License, Version 2.0
 - MIT license
 
-at your option.
+at your option. License texts are pending maintainer confirmation before publication.
 
 ---
 

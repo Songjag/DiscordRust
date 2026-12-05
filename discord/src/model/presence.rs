@@ -4,21 +4,27 @@ use crate::error::{Error, Result};
 use serenity::{gateway::ActivityData, model::user::OnlineStatus};
 
 #[derive(Clone, Debug)]
+/// Activity text displayed in the bot's gateway presence.
 pub struct Activity(ActivityData);
 
 impl Activity {
+    /// Create a playing activity with the supplied game or activity name.
     pub fn playing(name: impl Into<String>) -> Self {
         Self(ActivityData::playing(name))
     }
+    /// Create a listening activity with the supplied name.
     pub fn listening(name: impl Into<String>) -> Self {
         Self(ActivityData::listening(name))
     }
+    /// Create a watching activity with the supplied name.
     pub fn watching(name: impl Into<String>) -> Self {
         Self(ActivityData::watching(name))
     }
+    /// Create a competing activity with the supplied name.
     pub fn competing(name: impl Into<String>) -> Self {
         Self(ActivityData::competing(name))
     }
+    /// Create a custom activity whose state displays the supplied text.
     pub fn custom(text: impl Into<String>) -> Self {
         Self(ActivityData::custom(text))
     }
@@ -53,11 +59,16 @@ impl Activity {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Online status sent in the bot's gateway presence.
 pub enum Status {
     #[default]
+    /// Show the bot as online; this is the default.
     Online,
+    /// Show the bot as idle.
     Idle,
+    /// Show the bot as busy with notifications muted.
     DoNotDisturb,
+    /// Hide the bot's online presence without disconnecting.
     Invisible,
 }
 

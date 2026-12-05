@@ -407,7 +407,9 @@ impl Converter for serenity::model::user::User {
 /// A message reference with no message content or existence check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartialMessage {
+    /// Channel containing the referenced message.
     pub channel_id: ChannelId,
+    /// ID of the referenced message; its existence has not been checked.
     pub message_id: MessageId,
 }
 
@@ -441,6 +443,7 @@ impl Converter for PartialMessage {
 
 /// Declare the exact, case-sensitive values accepted by `Literal<Self>`.
 pub trait LiteralValues {
+    /// Exact strings accepted by this literal argument's converter.
     const VALUES: &'static [&'static str];
 }
 
@@ -451,6 +454,7 @@ pub struct Literal<T> {
 }
 
 impl<T: LiteralValues> Literal<T> {
+    /// Return the accepted static string without allocating.
     pub fn as_str(&self) -> &'static str {
         self.value
     }
@@ -805,6 +809,7 @@ impl<'a> PrefixArguments<'a> {
 
 /// Conversion of a raw prefix-command tail into a set of named flags.
 pub trait FlagArguments: Sized + Send {
+    /// Parse the remaining named flags, rejecting unknown, duplicate, or invalid values.
     fn parse_flags(
         ctx: &Context,
         input: &str,

@@ -16,10 +16,13 @@ use tokio::{
     time::Instant,
 };
 
+/// Asynchronous task callback receiving the bot's shared state.
 pub type TaskCallback =
     Arc<dyn Fn(Arc<BotState>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
+/// Asynchronous error hook receiving the shared state and callback error.
 pub type TaskErrorHandler =
     Arc<dyn Fn(Arc<BotState>, Error) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// Predicate identifying callback errors that should retry with backoff.
 pub type ExceptionPredicate = fn(&Error) -> bool;
 
 #[derive(Clone, Copy)]
@@ -43,6 +46,23 @@ struct Progress {
     next: Option<Instant>,
 }
 
+/// A cloneable repeating task registered on a bot and controlled within a gateway run.
+///
+/// ```
+/// use discord::prelude::*;
+/// use std::sync::Arc;
+///
+/// #[r#loop(minutes = 5)]
+/// async fn reminder(_state: Arc<BotState>) -> Result<()> {
+///     Ok(())
+/// }
+///
+/// # fn example() -> Result<()> {
+/// let mut bot = Bot::new("!");
+/// bot.add_task(reminder()?)?;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct TaskLoop(Arc<Task>);
 struct Task {
@@ -77,6 +97,7 @@ impl Drop for Running {
 }
 
 impl TaskLoop {
+    /// Create an interval task; reject zero periods and run immediately when started.
     pub fn new(name: impl Into<String>, period: Duration, callback: TaskCallback) -> Result<Self> {
         validate_interval(period)?;
         Ok(Self::build(
@@ -135,9 +156,11 @@ impl TaskLoop {
         task.on_error = on_error;
     }
 
+    /// Return the task's unique registration name.
     pub fn name(&self) -> &str {
         &self.0.name
     }
+    /// Return whether the task is running, including asynchronous cleanup.
     pub fn is_running(&self) -> bool {
         self.0.progress.lock().unwrap().running
     }
@@ -171,6 +194,7 @@ impl TaskLoop {
         Ok(())
     }
 
+    /// Register an error predicate for retry with backoff instead of the normal error hook.
     pub fn add_exception_type(&self, predicate: ExceptionPredicate) {
         let mut predicates = self.0.predicates.lock().unwrap();
         if !predicates
@@ -180,16 +204,19 @@ impl TaskLoop {
             predicates.push(predicate);
         }
     }
+    /// Remove a retry predicate and return whether it was registered.
     pub fn remove_exception_type(&self, predicate: ExceptionPredicate) -> bool {
         let mut predicates = self.0.predicates.lock().unwrap();
         let len = predicates.len();
         predicates.retain(|p| !std::ptr::fn_addr_eq(*p, predicate));
         predicates.len() != len
     }
+    /// Remove every registered retry predicate.
     pub fn clear_exception_types(&self) {
         self.0.predicates.lock().unwrap().clear();
     }
 
+    /// Start or restart a task attached to a bot run; return false when unavailable or already running.
     pub async fn start(&self) -> bool {
         self.0
             .session

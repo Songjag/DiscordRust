@@ -95,6 +95,20 @@ impl QueueState {
 }
 
 /// Guild voice controls. Clones and subsequent joins share one queue.
+///
+/// Enable voice with `Bot::new("!").voice(true)` before starting the gateway.
+/// Audio paths should be selected by the bot operator rather than taken from user input.
+///
+/// ```no_run
+/// use discord::prelude::*;
+///
+/// #[command]
+/// async fn play(ctx: Context) -> Result<()> {
+///     let call: VoiceCall = ctx.join_voice().await?;
+///     call.play_file("audio/example.wav").await?;
+///     Ok(())
+/// }
+/// ```
 #[derive(Clone)]
 pub struct VoiceCall {
     guild_id: GuildId,
@@ -221,8 +235,12 @@ impl VoiceCall {
             return Ok(());
         };
         if let Some(handle) = &entry.handle {
-            if paused { handle.pause() } else { handle.play() }
-                .map_err(|e| Error::other(format!("voice error: {e}")))?;
+            if paused {
+                handle.pause()
+            } else {
+                handle.play()
+            }
+            .map_err(|e| Error::other(format!("voice error: {e}")))?;
             entry.paused = paused;
         }
         Ok(())
@@ -231,18 +249,31 @@ impl VoiceCall {
     /// Whether the current track was requested to pause, not mixer telemetry.
     /// Returns false when idle; every new track starts unpaused.
     pub async fn is_paused(&self) -> bool {
-        self.queue.lock().await.current.as_ref().is_some_and(|entry| entry.paused)
+        self.queue
+            .lock()
+            .await
+            .current
+            .as_ref()
+            .is_some_and(|entry| entry.paused)
     }
 
     /// Set current-track gain (0.0–2.0 inclusive, 1.0 is normal volume).
     /// Valid values do nothing when idle. Each new track starts at 1.0.
     pub async fn set_volume(&self, level: f32) -> Result<()> {
         if !(0.0..=2.0).contains(&level) {
-            return Err(Error::other("voice volume must be between 0.0 and 2.0 inclusive"));
+            return Err(Error::other(
+                "voice volume must be between 0.0 and 2.0 inclusive",
+            ));
         }
         let queue = self.queue.lock().await;
-        if let Some(handle) = queue.current.as_ref().and_then(|entry| entry.handle.as_ref()) {
-            handle.set_volume(level).map_err(|e| Error::other(format!("voice error: {e}")))?;
+        if let Some(handle) = queue
+            .current
+            .as_ref()
+            .and_then(|entry| entry.handle.as_ref())
+        {
+            handle
+                .set_volume(level)
+                .map_err(|e| Error::other(format!("voice error: {e}")))?;
         }
         Ok(())
     }

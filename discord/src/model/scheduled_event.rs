@@ -5,11 +5,16 @@ use crate::error::{Error, Result};
 /// The supported event venues. External events require an end time.
 #[derive(Clone, Debug)]
 pub enum ScheduledEventKind {
+    /// An event hosted in a guild voice channel.
     Voice {
+        /// Voice channel where the event takes place.
         channel_id: ChannelId,
     },
+    /// An event hosted outside Discord with an explicit end time.
     External {
+        /// Nonblank event location, limited to 100 characters.
         location: String,
+        /// Event end time, which must be later than its start time.
         end_time: Timestamp,
     },
 }

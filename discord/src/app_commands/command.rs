@@ -23,15 +23,17 @@ pub type SlashErrorHandler =
     Arc<dyn Fn(Context, Error) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
 /// Type for cog-level check (runs before command checks).
-pub type CogCheck = Arc<dyn Fn(Context) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
+pub type CogCheck =
+    Arc<dyn Fn(Context) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
 /// Type for cog-level before_invoke hook.
 pub type CogBeforeInvoke =
     Arc<dyn Fn(Context) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
 /// Type for cog-level after_invoke hook.
-pub type CogAfterInvoke =
-    Arc<dyn Fn(Context, Result<()>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
+pub type CogAfterInvoke = Arc<
+    dyn Fn(Context, Result<()>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync,
+>;
 
 /// Type for cog-level error handler.
 pub type CogErrorHandler =
@@ -98,11 +100,16 @@ impl SlashCommand {
         if let Some(interaction) = ctx.command_interaction() {
             for option in &interaction.data.options {
                 if !self.options.iter().any(|param| param.name == option.name) {
-                    return Err(Error::other(format!("unknown slash option '{}'", option.name)));
+                    return Err(Error::other(format!(
+                        "unknown slash option '{}'",
+                        option.name
+                    )));
                 }
             }
         }
-        for option in &self.options { option.validate(ctx)?; }
+        for option in &self.options {
+            option.validate(ctx)?;
+        }
         Ok(())
     }
 
@@ -126,7 +133,10 @@ impl SlashCommand {
     pub(crate) fn create_options(&self) -> Vec<serenity::builder::CreateCommandOption> {
         let mut options: Vec<_> = self.options.iter().collect();
         options.sort_by_key(|option| !option.required);
-        options.into_iter().map(SlashParameter::create_option).collect()
+        options
+            .into_iter()
+            .map(SlashParameter::create_option)
+            .collect()
     }
 
     /// Acquire this command's concurrency permit, if it has a
@@ -144,7 +154,10 @@ impl SlashCommand {
             return Ok(None);
         };
         let (author, guild, channel) = (ctx.author().id, ctx.guild_id(), ctx.channel_id());
-        match self.concurrency_limiter.try_acquire(spec, author, guild, channel) {
+        match self
+            .concurrency_limiter
+            .try_acquire(spec, author, guild, channel)
+        {
             Ok(permit) => Ok(Some(permit)),
             Err(error) => {
                 if !spec.wait {
@@ -213,6 +226,7 @@ pub struct SlashCommandBuilder {
 }
 
 impl SlashCommandBuilder {
+    /// Create a slash-command builder with its name, description, and asynchronous callback.
     pub fn new(
         name: impl Into<String>,
         description: impl Into<String>,
@@ -274,21 +288,25 @@ impl SlashCommandBuilder {
         self
     }
 
+    /// Restrict registration to this guild instead of the global scope.
     pub fn guild_id(mut self, id: GuildId) -> Self {
         self.guild_id = Some(id);
         self
     }
 
+    /// Set the default member permissions advertised in the command definition.
     pub fn default_member_permissions(mut self, perms: crate::model::Permissions) -> Self {
         self.default_member_permissions = Some(perms);
         self
     }
 
+    /// Record whether the command is available in direct messages.
     pub fn dm_permission(mut self, allowed: bool) -> Self {
         self.dm_permission = allowed;
         self
     }
 
+    /// Append an application-command check to run before the callback.
     pub fn check(mut self, check: BoxedAppCheck) -> Self {
         self.checks.push(check);
         self
@@ -301,10 +319,7 @@ impl SlashCommandBuilder {
     }
 
     /// Limit how many invocations of this command may run at once.
-    pub fn max_concurrency(
-        mut self,
-        spec: crate::ext::commands::MaxConcurrency,
-    ) -> Self {
+    pub fn max_concurrency(mut self, spec: crate::ext::commands::MaxConcurrency) -> Self {
         self.max_concurrency = Some(spec);
         self
     }
@@ -342,6 +357,7 @@ impl SlashCommandBuilder {
         self
     }
 
+    /// Finish building the slash command without registering or syncing it.
     pub fn build(self) -> SlashCommand {
         SlashCommand {
             cog_owner: None,

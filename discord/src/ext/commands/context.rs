@@ -29,6 +29,16 @@ fn api_err(e: serenity::Error) -> Error {
 ///
 /// Mirrors `discord.py`'s unified `Context` / `Interaction` — the framework
 /// merges both into one type so users never learn a second context.
+///
+/// ```no_run
+/// use discord::prelude::*;
+///
+/// #[hybrid]
+/// async fn ping(ctx: Context) -> Result<()> {
+///     ctx.send(Embed::new().title("Pong!").color(Color::GREEN)).await?;
+///     Ok(())
+/// }
+/// ```
 #[derive(Clone)]
 pub struct Context {
     pub(crate) state: Arc<BotState>,
@@ -50,13 +60,16 @@ pub struct Context {
 
 /// Trait for types that can be passed to `Context::send`.
 pub trait IntoSend {
+    /// Convert content into the representation used by the send helpers.
     fn into_send_value(self) -> SendValue;
 }
 
 /// Internal representation of sendable content.
 #[derive(Debug)]
 pub enum SendValue {
+    /// Plain-text message content.
     Text(String),
+    /// A rich embed built with the framework's embed builder.
     Embed(Embed),
 }
 
@@ -243,16 +256,19 @@ impl Context {
         Ok(())
     }
 
+    /// Clear this shard's activity while retaining its current status.
     pub fn clear_activity(&self) -> Result<()> {
         self.presence_shard()?.set_activity(None);
         Ok(())
     }
 
+    /// Update this shard's online status while retaining its activity.
     pub fn set_status(&self, status: crate::model::Status) -> Result<()> {
         self.presence_shard()?.set_status(status.into_gateway());
         Ok(())
     }
 
+    /// Update this shard's activity and status; return an error without a gateway shard.
     pub fn set_presence(
         &self,
         activity: Option<crate::model::Activity>,

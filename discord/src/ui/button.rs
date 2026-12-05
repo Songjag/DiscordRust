@@ -95,26 +95,31 @@ impl Button {
         }
     }
 
+    /// Set the text displayed on the button.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
+    /// Set the visual style; use `url` to make a link button.
     pub fn style(mut self, style: ButtonStyle) -> Self {
         self.style = style;
         self
     }
 
+    /// Set the action row containing this button, numbered 0 through 4.
     pub fn row(mut self, row: u8) -> Self {
         self.row = Some(row);
         self
     }
 
+    /// Choose whether the button is disabled.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// Set the destination URL used when building a link button.
     pub fn url(mut self, url: impl Into<String>) -> Self {
         self.url = Some(url.into());
         self

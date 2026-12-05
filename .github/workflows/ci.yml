@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check all targets
+        timeout-minutes: 20
+        run: cargo check --locked --all-targets
+      - name: Test libraries, doctests and examples
+        timeout-minutes: 20
+        run: |
+          cargo test --locked
+          cargo test --locked --all-targets
+      - name: Clippy
+        timeout-minutes: 20
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Formatting
+        timeout-minutes: 20
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path dcr/test/Cargo.toml --all -- --check
+      - name: Documentation
+        timeout-minutes: 20
+        run: cargo doc --locked --no-deps
+      - name: Check detached demo
+        timeout-minutes: 20
+        run: cargo check --locked --manifest-path dcr/test/Cargo.toml --all-targets

@@ -77,7 +77,6 @@ impl BotState {
 }
 
 #[cfg(test)]
-#[allow(missing_docs)]
 mod tests {
     use super::*;
 

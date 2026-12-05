@@ -202,7 +202,6 @@ pub trait EventHandler: Send + Sync + 'static {
     ) {
     }
 
-
     // ── Sự kiện mở rộng (đợt bổ sung) ─────────────────────────────────────────
 
     /// The session resumed after a reconnect.
@@ -215,7 +214,12 @@ pub trait EventHandler: Send + Sync + 'static {
     async fn shards_ready(&self, _ctx: EventContext, _total_shards: u32) {}
 
     /// A shard changed connection stage (connecting, identifying, ready...).
-    async fn shard_stage_update(&self, _ctx: EventContext, _event: crate::model::ShardStageUpdateEvent) {}
+    async fn shard_stage_update(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::ShardStageUpdateEvent,
+    ) {
+    }
 
     /// Every gateway event, before typed dispatch (the raw hook; fires for all events, cached or not).
     async fn raw_event(&self, _ctx: EventContext, _event: crate::model::GatewayEvent) {}
@@ -230,52 +234,144 @@ pub trait EventHandler: Send + Sync + 'static {
     async fn category_delete(&self, _ctx: EventContext, _category: crate::model::GuildChannel) {}
 
     /// A channel was deleted; `messages` holds its cached messages if available.
-    async fn channel_delete(&self, _ctx: EventContext, _channel: crate::model::GuildChannel, _messages: Option<Vec<crate::model::Message>>) {}
+    async fn channel_delete(
+        &self,
+        _ctx: EventContext,
+        _channel: crate::model::GuildChannel,
+        _messages: Option<Vec<crate::model::Message>>,
+    ) {
+    }
 
     /// A channel was updated.
-    async fn channel_update(&self, _ctx: EventContext, _old: Option<crate::model::GuildChannel>, _new: crate::model::GuildChannel) {}
+    async fn channel_update(
+        &self,
+        _ctx: EventContext,
+        _old: Option<crate::model::GuildChannel>,
+        _new: crate::model::GuildChannel,
+    ) {
+    }
 
     /// The pins of a channel changed.
-    async fn channel_pins_update(&self, _ctx: EventContext, _pin: crate::model::ChannelPinsUpdateEvent) {}
+    async fn channel_pins_update(
+        &self,
+        _ctx: EventContext,
+        _pin: crate::model::ChannelPinsUpdateEvent,
+    ) {
+    }
 
     /// A guild's settings were updated.
-    async fn guild_update(&self, _ctx: EventContext, _old: Option<crate::model::Guild>, _new: crate::model::PartialGuild) {}
+    async fn guild_update(
+        &self,
+        _ctx: EventContext,
+        _old: Option<crate::model::Guild>,
+        _new: crate::model::PartialGuild,
+    ) {
+    }
 
     /// A user was banned from a guild.
-    async fn guild_ban_addition(&self, _ctx: EventContext, _guild_id: crate::model::GuildId, _banned_user: crate::model::User) {}
+    async fn guild_ban_addition(
+        &self,
+        _ctx: EventContext,
+        _guild_id: crate::model::GuildId,
+        _banned_user: crate::model::User,
+    ) {
+    }
 
     /// A user was unbanned from a guild.
-    async fn guild_ban_removal(&self, _ctx: EventContext, _guild_id: crate::model::GuildId, _unbanned_user: crate::model::User) {}
+    async fn guild_ban_removal(
+        &self,
+        _ctx: EventContext,
+        _guild_id: crate::model::GuildId,
+        _unbanned_user: crate::model::User,
+    ) {
+    }
 
     /// A guild's emojis changed; carries the full new set.
-    async fn guild_emojis_update(&self, _ctx: EventContext, _guild_id: crate::model::GuildId, _current_state: std::collections::HashMap<crate::model::EmojiId, crate::model::Emoji>) {}
+    async fn guild_emojis_update(
+        &self,
+        _ctx: EventContext,
+        _guild_id: crate::model::GuildId,
+        _current_state: std::collections::HashMap<crate::model::EmojiId, crate::model::Emoji>,
+    ) {
+    }
 
     /// A guild's stickers changed; carries the full new set.
-    async fn guild_stickers_update(&self, _ctx: EventContext, _guild_id: crate::model::GuildId, _current_state: std::collections::HashMap<crate::model::StickerId, crate::model::Sticker>) {}
+    async fn guild_stickers_update(
+        &self,
+        _ctx: EventContext,
+        _guild_id: crate::model::GuildId,
+        _current_state: std::collections::HashMap<crate::model::StickerId, crate::model::Sticker>,
+    ) {
+    }
 
     /// A guild's integrations changed.
-    async fn guild_integrations_update(&self, _ctx: EventContext, _guild_id: crate::model::GuildId) {}
+    async fn guild_integrations_update(
+        &self,
+        _ctx: EventContext,
+        _guild_id: crate::model::GuildId,
+    ) {
+    }
 
     /// A chunk of guild members was received.
-    async fn guild_members_chunk(&self, _ctx: EventContext, _chunk: crate::model::GuildMembersChunkEvent) {}
+    async fn guild_members_chunk(
+        &self,
+        _ctx: EventContext,
+        _chunk: crate::model::GuildMembersChunkEvent,
+    ) {
+    }
 
     /// A role was updated.
-    async fn guild_role_update(&self, _ctx: EventContext, _old: Option<crate::model::Role>, _new: crate::model::Role) {}
+    async fn guild_role_update(
+        &self,
+        _ctx: EventContext,
+        _old: Option<crate::model::Role>,
+        _new: crate::model::Role,
+    ) {
+    }
 
     /// A new audit log entry was created.
-    async fn guild_audit_log_entry_create(&self, _ctx: EventContext, _entry: crate::model::AuditLogEntry, _guild_id: crate::model::GuildId) {}
+    async fn guild_audit_log_entry_create(
+        &self,
+        _ctx: EventContext,
+        _entry: crate::model::AuditLogEntry,
+        _guild_id: crate::model::GuildId,
+    ) {
+    }
 
     /// An integration was created in a guild.
-    async fn integration_create(&self, _ctx: EventContext, _integration: crate::model::Integration) {}
+    async fn integration_create(
+        &self,
+        _ctx: EventContext,
+        _integration: crate::model::Integration,
+    ) {
+    }
 
     /// An integration was updated.
-    async fn integration_update(&self, _ctx: EventContext, _integration: crate::model::Integration) {}
+    async fn integration_update(
+        &self,
+        _ctx: EventContext,
+        _integration: crate::model::Integration,
+    ) {
+    }
 
     /// An integration was deleted from a guild.
-    async fn integration_delete(&self, _ctx: EventContext, _integration_id: crate::model::IntegrationId, _guild_id: crate::model::GuildId, _application_id: Option<crate::model::ApplicationId>) {}
+    async fn integration_delete(
+        &self,
+        _ctx: EventContext,
+        _integration_id: crate::model::IntegrationId,
+        _guild_id: crate::model::GuildId,
+        _application_id: Option<crate::model::ApplicationId>,
+    ) {
+    }
 
     /// A channel's webhooks changed.
-    async fn webhook_update(&self, _ctx: EventContext, _guild_id: crate::model::GuildId, _belongs_to_channel_id: crate::model::ChannelId) {}
+    async fn webhook_update(
+        &self,
+        _ctx: EventContext,
+        _guild_id: crate::model::GuildId,
+        _belongs_to_channel_id: crate::model::ChannelId,
+    ) {
+    }
 
     /// A user's presence (status/activity) changed.
     async fn presence_update(&self, _ctx: EventContext, _new_data: crate::model::Presence) {}
@@ -287,91 +383,244 @@ pub trait EventHandler: Send + Sync + 'static {
     async fn typing_start(&self, _ctx: EventContext, _event: crate::model::TypingStartEvent) {}
 
     /// The bot's own user profile changed.
-    async fn user_update(&self, _ctx: EventContext, _old: Option<crate::model::CurrentUser>, _new: crate::model::CurrentUser) {}
+    async fn user_update(
+        &self,
+        _ctx: EventContext,
+        _old: Option<crate::model::CurrentUser>,
+        _new: crate::model::CurrentUser,
+    ) {
+    }
 
     /// Multiple messages were deleted at once.
-    async fn message_delete_bulk(&self, _ctx: EventContext, _channel_id: crate::model::ChannelId, _multiple_deleted_messages_ids: Vec<crate::model::MessageId>, _guild_id: Option<crate::model::GuildId>) {}
+    async fn message_delete_bulk(
+        &self,
+        _ctx: EventContext,
+        _channel_id: crate::model::ChannelId,
+        _multiple_deleted_messages_ids: Vec<crate::model::MessageId>,
+        _guild_id: Option<crate::model::GuildId>,
+    ) {
+    }
 
     /// All reactions were removed from a message.
-    async fn reaction_remove_all(&self, _ctx: EventContext, _channel_id: crate::model::ChannelId, _removed_from_message_id: crate::model::MessageId) {}
+    async fn reaction_remove_all(
+        &self,
+        _ctx: EventContext,
+        _channel_id: crate::model::ChannelId,
+        _removed_from_message_id: crate::model::MessageId,
+    ) {
+    }
 
     /// All reactions of one emoji were removed from a message.
-    async fn reaction_remove_emoji(&self, _ctx: EventContext, _removed_reactions: crate::model::Reaction) {}
+    async fn reaction_remove_emoji(
+        &self,
+        _ctx: EventContext,
+        _removed_reactions: crate::model::Reaction,
+    ) {
+    }
 
     /// A user voted in a poll.
-    async fn poll_vote_add(&self, _ctx: EventContext, _event: crate::model::MessagePollVoteAddEvent) {}
+    async fn poll_vote_add(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::MessagePollVoteAddEvent,
+    ) {
+    }
 
     /// A user removed their poll vote.
-    async fn poll_vote_remove(&self, _ctx: EventContext, _event: crate::model::MessagePollVoteRemoveEvent) {}
+    async fn poll_vote_remove(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::MessagePollVoteRemoveEvent,
+    ) {
+    }
 
     /// An application command's permissions were updated in a guild.
-    async fn command_permissions_update(&self, _ctx: EventContext, _permission: crate::model::CommandPermissions) {}
+    async fn command_permissions_update(
+        &self,
+        _ctx: EventContext,
+        _permission: crate::model::CommandPermissions,
+    ) {
+    }
 
     /// A thread was updated.
-    async fn thread_update(&self, _ctx: EventContext, _old: Option<crate::model::GuildChannel>, _new: crate::model::GuildChannel) {}
+    async fn thread_update(
+        &self,
+        _ctx: EventContext,
+        _old: Option<crate::model::GuildChannel>,
+        _new: crate::model::GuildChannel,
+    ) {
+    }
 
     /// The thread list of a guild was synchronized.
-    async fn thread_list_sync(&self, _ctx: EventContext, _thread_list_sync: crate::model::ThreadListSyncEvent) {}
+    async fn thread_list_sync(
+        &self,
+        _ctx: EventContext,
+        _thread_list_sync: crate::model::ThreadListSyncEvent,
+    ) {
+    }
 
     /// The bot's own thread membership changed.
-    async fn thread_member_update(&self, _ctx: EventContext, _thread_member: crate::model::ThreadMember) {}
+    async fn thread_member_update(
+        &self,
+        _ctx: EventContext,
+        _thread_member: crate::model::ThreadMember,
+    ) {
+    }
 
     /// Thread members were added or removed.
-    async fn thread_members_update(&self, _ctx: EventContext, _thread_members_update: crate::model::ThreadMembersUpdateEvent) {}
+    async fn thread_members_update(
+        &self,
+        _ctx: EventContext,
+        _thread_members_update: crate::model::ThreadMembersUpdateEvent,
+    ) {
+    }
 
     /// A scheduled event was created.
-    async fn guild_scheduled_event_create(&self, _ctx: EventContext, _event: crate::model::ScheduledEvent) {}
+    async fn guild_scheduled_event_create(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::ScheduledEvent,
+    ) {
+    }
 
     /// A scheduled event was updated.
-    async fn guild_scheduled_event_update(&self, _ctx: EventContext, _event: crate::model::ScheduledEvent) {}
+    async fn guild_scheduled_event_update(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::ScheduledEvent,
+    ) {
+    }
 
     /// A scheduled event was deleted.
-    async fn guild_scheduled_event_delete(&self, _ctx: EventContext, _event: crate::model::ScheduledEvent) {}
+    async fn guild_scheduled_event_delete(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::ScheduledEvent,
+    ) {
+    }
 
     /// A user showed interest in a scheduled event.
-    async fn guild_scheduled_event_user_add(&self, _ctx: EventContext, _subscribed: crate::model::GuildScheduledEventUserAddEvent) {}
+    async fn guild_scheduled_event_user_add(
+        &self,
+        _ctx: EventContext,
+        _subscribed: crate::model::GuildScheduledEventUserAddEvent,
+    ) {
+    }
 
     /// A user removed their interest in a scheduled event.
-    async fn guild_scheduled_event_user_remove(&self, _ctx: EventContext, _unsubscribed: crate::model::GuildScheduledEventUserRemoveEvent) {}
+    async fn guild_scheduled_event_user_remove(
+        &self,
+        _ctx: EventContext,
+        _unsubscribed: crate::model::GuildScheduledEventUserRemoveEvent,
+    ) {
+    }
 
     /// A stage instance started.
-    async fn stage_instance_create(&self, _ctx: EventContext, _stage_instance: crate::model::StageInstance) {}
+    async fn stage_instance_create(
+        &self,
+        _ctx: EventContext,
+        _stage_instance: crate::model::StageInstance,
+    ) {
+    }
 
     /// A stage instance was updated.
-    async fn stage_instance_update(&self, _ctx: EventContext, _stage_instance: crate::model::StageInstance) {}
+    async fn stage_instance_update(
+        &self,
+        _ctx: EventContext,
+        _stage_instance: crate::model::StageInstance,
+    ) {
+    }
 
     /// A stage instance ended.
-    async fn stage_instance_delete(&self, _ctx: EventContext, _stage_instance: crate::model::StageInstance) {}
+    async fn stage_instance_delete(
+        &self,
+        _ctx: EventContext,
+        _stage_instance: crate::model::StageInstance,
+    ) {
+    }
 
     /// A guild's soundboard sounds were received.
-    async fn soundboard_sounds(&self, _ctx: EventContext, _event: crate::model::SoundboardSoundsEvent) {}
+    async fn soundboard_sounds(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::SoundboardSoundsEvent,
+    ) {
+    }
 
     /// A soundboard sound was created.
-    async fn soundboard_sound_create(&self, _ctx: EventContext, _event: crate::model::SoundboardSoundCreateEvent) {}
+    async fn soundboard_sound_create(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::SoundboardSoundCreateEvent,
+    ) {
+    }
 
     /// A soundboard sound was updated.
-    async fn soundboard_sound_update(&self, _ctx: EventContext, _event: crate::model::SoundboardSoundUpdateEvent) {}
+    async fn soundboard_sound_update(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::SoundboardSoundUpdateEvent,
+    ) {
+    }
 
     /// Multiple soundboard sounds were updated.
-    async fn soundboard_sounds_update(&self, _ctx: EventContext, _event: crate::model::SoundboardSoundsUpdateEvent) {}
+    async fn soundboard_sounds_update(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::SoundboardSoundsUpdateEvent,
+    ) {
+    }
 
     /// A soundboard sound was deleted.
-    async fn soundboard_sound_delete(&self, _ctx: EventContext, _event: crate::model::SoundboardSoundDeleteEvent) {}
+    async fn soundboard_sound_delete(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::SoundboardSoundDeleteEvent,
+    ) {
+    }
 
     /// A guild's voice server changed (endpoint/token rotation).
-    async fn voice_server_update(&self, _ctx: EventContext, _event: crate::model::VoiceServerUpdateEvent) {}
+    async fn voice_server_update(
+        &self,
+        _ctx: EventContext,
+        _event: crate::model::VoiceServerUpdateEvent,
+    ) {
+    }
 
     /// A voice channel's status text changed.
-    async fn voice_channel_status_update(&self, _ctx: EventContext, _old: Option<String>, _status: Option<String>, _id: crate::model::ChannelId, _guild_id: crate::model::GuildId) {}
+    async fn voice_channel_status_update(
+        &self,
+        _ctx: EventContext,
+        _old: Option<String>,
+        _status: Option<String>,
+        _id: crate::model::ChannelId,
+        _guild_id: crate::model::GuildId,
+    ) {
+    }
 
     /// An entitlement was created.
-    async fn entitlement_create(&self, _ctx: EventContext, _entitlement: crate::model::Entitlement) {}
+    async fn entitlement_create(
+        &self,
+        _ctx: EventContext,
+        _entitlement: crate::model::Entitlement,
+    ) {
+    }
 
     /// An entitlement was updated.
-    async fn entitlement_update(&self, _ctx: EventContext, _entitlement: crate::model::Entitlement) {}
+    async fn entitlement_update(
+        &self,
+        _ctx: EventContext,
+        _entitlement: crate::model::Entitlement,
+    ) {
+    }
 
     /// An entitlement was deleted.
-    async fn entitlement_delete(&self, _ctx: EventContext, _entitlement: crate::model::Entitlement) {}
+    async fn entitlement_delete(
+        &self,
+        _ctx: EventContext,
+        _entitlement: crate::model::Entitlement,
+    ) {
+    }
 
     // ── Interactions ───────────────────────────────────────────────────────────
 
@@ -526,7 +775,9 @@ impl<H: EventHandler> serenity::client::EventHandler for SerenityEventAdapter<H>
     }
 
     async fn message(&self, ctx: serenity::client::Context, msg: Message) {
-        if let Some(state) = self.state.get() { state.messages.dispatch(&msg); }
+        if let Some(state) = self.state.get() {
+            state.messages.dispatch(&msg);
+        }
         self.handler.message(ctx, msg).await;
     }
 
@@ -553,7 +804,9 @@ impl<H: EventHandler> serenity::client::EventHandler for SerenityEventAdapter<H>
     }
 
     async fn reaction_add(&self, ctx: EventContext, reaction: Reaction) {
-        if let Some(state) = self.state.get() { state.reactions.dispatch(&reaction); }
+        if let Some(state) = self.state.get() {
+            state.reactions.dispatch(&reaction);
+        }
         self.handler.reaction_add(ctx, reaction).await;
     }
 
@@ -685,7 +938,6 @@ impl<H: EventHandler> serenity::client::EventHandler for SerenityEventAdapter<H>
             .await;
     }
 
-
     async fn resume(&self, ctx: EventContext, event: crate::model::ResumedEvent) {
         self.handler.resume(ctx, event).await;
     }
@@ -698,7 +950,11 @@ impl<H: EventHandler> serenity::client::EventHandler for SerenityEventAdapter<H>
         self.handler.shards_ready(ctx, total_shards).await;
     }
 
-    async fn shard_stage_update(&self, ctx: EventContext, event: crate::model::ShardStageUpdateEvent) {
+    async fn shard_stage_update(
+        &self,
+        ctx: EventContext,
+        event: crate::model::ShardStageUpdateEvent,
+    ) {
         self.handler.shard_stage_update(ctx, event).await;
     }
 
@@ -714,52 +970,115 @@ impl<H: EventHandler> serenity::client::EventHandler for SerenityEventAdapter<H>
         self.handler.category_delete(ctx, category).await;
     }
 
-    async fn channel_delete(&self, ctx: EventContext, channel: crate::model::GuildChannel, messages: Option<Vec<crate::model::Message>>) {
+    async fn channel_delete(
+        &self,
+        ctx: EventContext,
+        channel: crate::model::GuildChannel,
+        messages: Option<Vec<crate::model::Message>>,
+    ) {
         self.handler.channel_delete(ctx, channel, messages).await;
     }
 
-    async fn channel_update(&self, ctx: EventContext, old: Option<crate::model::GuildChannel>, new: crate::model::GuildChannel) {
+    async fn channel_update(
+        &self,
+        ctx: EventContext,
+        old: Option<crate::model::GuildChannel>,
+        new: crate::model::GuildChannel,
+    ) {
         self.handler.channel_update(ctx, old, new).await;
     }
 
-    async fn channel_pins_update(&self, ctx: EventContext, pin: crate::model::ChannelPinsUpdateEvent) {
+    async fn channel_pins_update(
+        &self,
+        ctx: EventContext,
+        pin: crate::model::ChannelPinsUpdateEvent,
+    ) {
         self.handler.channel_pins_update(ctx, pin).await;
     }
 
-    async fn guild_update(&self, ctx: EventContext, old: Option<crate::model::Guild>, new: crate::model::PartialGuild) {
+    async fn guild_update(
+        &self,
+        ctx: EventContext,
+        old: Option<crate::model::Guild>,
+        new: crate::model::PartialGuild,
+    ) {
         self.handler.guild_update(ctx, old, new).await;
     }
 
-    async fn guild_ban_addition(&self, ctx: EventContext, guild_id: crate::model::GuildId, banned_user: crate::model::User) {
-        self.handler.guild_ban_addition(ctx, guild_id, banned_user).await;
+    async fn guild_ban_addition(
+        &self,
+        ctx: EventContext,
+        guild_id: crate::model::GuildId,
+        banned_user: crate::model::User,
+    ) {
+        self.handler
+            .guild_ban_addition(ctx, guild_id, banned_user)
+            .await;
     }
 
-    async fn guild_ban_removal(&self, ctx: EventContext, guild_id: crate::model::GuildId, unbanned_user: crate::model::User) {
-        self.handler.guild_ban_removal(ctx, guild_id, unbanned_user).await;
+    async fn guild_ban_removal(
+        &self,
+        ctx: EventContext,
+        guild_id: crate::model::GuildId,
+        unbanned_user: crate::model::User,
+    ) {
+        self.handler
+            .guild_ban_removal(ctx, guild_id, unbanned_user)
+            .await;
     }
 
-    async fn guild_emojis_update(&self, ctx: EventContext, guild_id: crate::model::GuildId, current_state: std::collections::HashMap<crate::model::EmojiId, crate::model::Emoji>) {
-        self.handler.guild_emojis_update(ctx, guild_id, current_state).await;
+    async fn guild_emojis_update(
+        &self,
+        ctx: EventContext,
+        guild_id: crate::model::GuildId,
+        current_state: std::collections::HashMap<crate::model::EmojiId, crate::model::Emoji>,
+    ) {
+        self.handler
+            .guild_emojis_update(ctx, guild_id, current_state)
+            .await;
     }
 
-    async fn guild_stickers_update(&self, ctx: EventContext, guild_id: crate::model::GuildId, current_state: std::collections::HashMap<crate::model::StickerId, crate::model::Sticker>) {
-        self.handler.guild_stickers_update(ctx, guild_id, current_state).await;
+    async fn guild_stickers_update(
+        &self,
+        ctx: EventContext,
+        guild_id: crate::model::GuildId,
+        current_state: std::collections::HashMap<crate::model::StickerId, crate::model::Sticker>,
+    ) {
+        self.handler
+            .guild_stickers_update(ctx, guild_id, current_state)
+            .await;
     }
 
     async fn guild_integrations_update(&self, ctx: EventContext, guild_id: crate::model::GuildId) {
         self.handler.guild_integrations_update(ctx, guild_id).await;
     }
 
-    async fn guild_members_chunk(&self, ctx: EventContext, chunk: crate::model::GuildMembersChunkEvent) {
+    async fn guild_members_chunk(
+        &self,
+        ctx: EventContext,
+        chunk: crate::model::GuildMembersChunkEvent,
+    ) {
         self.handler.guild_members_chunk(ctx, chunk).await;
     }
 
-    async fn guild_role_update(&self, ctx: EventContext, old: Option<crate::model::Role>, new: crate::model::Role) {
+    async fn guild_role_update(
+        &self,
+        ctx: EventContext,
+        old: Option<crate::model::Role>,
+        new: crate::model::Role,
+    ) {
         self.handler.guild_role_update(ctx, old, new).await;
     }
 
-    async fn guild_audit_log_entry_create(&self, ctx: EventContext, entry: crate::model::AuditLogEntry, guild_id: crate::model::GuildId) {
-        self.handler.guild_audit_log_entry_create(ctx, entry, guild_id).await;
+    async fn guild_audit_log_entry_create(
+        &self,
+        ctx: EventContext,
+        entry: crate::model::AuditLogEntry,
+        guild_id: crate::model::GuildId,
+    ) {
+        self.handler
+            .guild_audit_log_entry_create(ctx, entry, guild_id)
+            .await;
     }
 
     async fn integration_create(&self, ctx: EventContext, integration: crate::model::Integration) {
@@ -770,12 +1089,27 @@ impl<H: EventHandler> serenity::client::EventHandler for SerenityEventAdapter<H>
         self.handler.integration_update(ctx, integration).await;
     }
 
-    async fn integration_delete(&self, ctx: EventContext, integration_id: crate::model::IntegrationId, guild_id: crate::model::GuildId, application_id: Option<crate::model::ApplicationId>) {
-        self.handler.integration_delete(ctx, integration_id, guild_id, application_id).await;
+    async fn integration_delete(
+        &self,
+        ctx: EventContext,
+        integration_id: crate::model::IntegrationId,
+        guild_id: crate::model::GuildId,
+        application_id: Option<crate::model::ApplicationId>,
+    ) {
+        self.handler
+            .integration_delete(ctx, integration_id, guild_id, application_id)
+            .await;
     }
 
-    async fn webhook_update(&self, ctx: EventContext, guild_id: crate::model::GuildId, belongs_to_channel_id: crate::model::ChannelId) {
-        self.handler.webhook_update(ctx, guild_id, belongs_to_channel_id).await;
+    async fn webhook_update(
+        &self,
+        ctx: EventContext,
+        guild_id: crate::model::GuildId,
+        belongs_to_channel_id: crate::model::ChannelId,
+    ) {
+        self.handler
+            .webhook_update(ctx, guild_id, belongs_to_channel_id)
+            .await;
     }
 
     async fn presence_update(&self, ctx: EventContext, new_data: crate::model::Presence) {
@@ -790,108 +1124,238 @@ impl<H: EventHandler> serenity::client::EventHandler for SerenityEventAdapter<H>
         self.handler.typing_start(ctx, event).await;
     }
 
-    async fn user_update(&self, ctx: EventContext, old: Option<crate::model::CurrentUser>, new: crate::model::CurrentUser) {
+    async fn user_update(
+        &self,
+        ctx: EventContext,
+        old: Option<crate::model::CurrentUser>,
+        new: crate::model::CurrentUser,
+    ) {
         self.handler.user_update(ctx, old, new).await;
     }
 
-    async fn message_delete_bulk(&self, ctx: EventContext, channel_id: crate::model::ChannelId, multiple_deleted_messages_ids: Vec<crate::model::MessageId>, guild_id: Option<crate::model::GuildId>) {
-        self.handler.message_delete_bulk(ctx, channel_id, multiple_deleted_messages_ids, guild_id).await;
+    async fn message_delete_bulk(
+        &self,
+        ctx: EventContext,
+        channel_id: crate::model::ChannelId,
+        multiple_deleted_messages_ids: Vec<crate::model::MessageId>,
+        guild_id: Option<crate::model::GuildId>,
+    ) {
+        self.handler
+            .message_delete_bulk(ctx, channel_id, multiple_deleted_messages_ids, guild_id)
+            .await;
     }
 
-    async fn reaction_remove_all(&self, ctx: EventContext, channel_id: crate::model::ChannelId, removed_from_message_id: crate::model::MessageId) {
-        self.handler.reaction_remove_all(ctx, channel_id, removed_from_message_id).await;
+    async fn reaction_remove_all(
+        &self,
+        ctx: EventContext,
+        channel_id: crate::model::ChannelId,
+        removed_from_message_id: crate::model::MessageId,
+    ) {
+        self.handler
+            .reaction_remove_all(ctx, channel_id, removed_from_message_id)
+            .await;
     }
 
-    async fn reaction_remove_emoji(&self, ctx: EventContext, removed_reactions: crate::model::Reaction) {
-        self.handler.reaction_remove_emoji(ctx, removed_reactions).await;
+    async fn reaction_remove_emoji(
+        &self,
+        ctx: EventContext,
+        removed_reactions: crate::model::Reaction,
+    ) {
+        self.handler
+            .reaction_remove_emoji(ctx, removed_reactions)
+            .await;
     }
 
     async fn poll_vote_add(&self, ctx: EventContext, event: crate::model::MessagePollVoteAddEvent) {
         self.handler.poll_vote_add(ctx, event).await;
     }
 
-    async fn poll_vote_remove(&self, ctx: EventContext, event: crate::model::MessagePollVoteRemoveEvent) {
+    async fn poll_vote_remove(
+        &self,
+        ctx: EventContext,
+        event: crate::model::MessagePollVoteRemoveEvent,
+    ) {
         self.handler.poll_vote_remove(ctx, event).await;
     }
 
-    async fn command_permissions_update(&self, ctx: EventContext, permission: crate::model::CommandPermissions) {
-        self.handler.command_permissions_update(ctx, permission).await;
+    async fn command_permissions_update(
+        &self,
+        ctx: EventContext,
+        permission: crate::model::CommandPermissions,
+    ) {
+        self.handler
+            .command_permissions_update(ctx, permission)
+            .await;
     }
 
-    async fn thread_update(&self, ctx: EventContext, old: Option<crate::model::GuildChannel>, new: crate::model::GuildChannel) {
+    async fn thread_update(
+        &self,
+        ctx: EventContext,
+        old: Option<crate::model::GuildChannel>,
+        new: crate::model::GuildChannel,
+    ) {
         self.handler.thread_update(ctx, old, new).await;
     }
 
-    async fn thread_list_sync(&self, ctx: EventContext, thread_list_sync: crate::model::ThreadListSyncEvent) {
+    async fn thread_list_sync(
+        &self,
+        ctx: EventContext,
+        thread_list_sync: crate::model::ThreadListSyncEvent,
+    ) {
         self.handler.thread_list_sync(ctx, thread_list_sync).await;
     }
 
-    async fn thread_member_update(&self, ctx: EventContext, thread_member: crate::model::ThreadMember) {
+    async fn thread_member_update(
+        &self,
+        ctx: EventContext,
+        thread_member: crate::model::ThreadMember,
+    ) {
         self.handler.thread_member_update(ctx, thread_member).await;
     }
 
-    async fn thread_members_update(&self, ctx: EventContext, thread_members_update: crate::model::ThreadMembersUpdateEvent) {
-        self.handler.thread_members_update(ctx, thread_members_update).await;
+    async fn thread_members_update(
+        &self,
+        ctx: EventContext,
+        thread_members_update: crate::model::ThreadMembersUpdateEvent,
+    ) {
+        self.handler
+            .thread_members_update(ctx, thread_members_update)
+            .await;
     }
 
-    async fn guild_scheduled_event_create(&self, ctx: EventContext, event: crate::model::ScheduledEvent) {
+    async fn guild_scheduled_event_create(
+        &self,
+        ctx: EventContext,
+        event: crate::model::ScheduledEvent,
+    ) {
         self.handler.guild_scheduled_event_create(ctx, event).await;
     }
 
-    async fn guild_scheduled_event_update(&self, ctx: EventContext, event: crate::model::ScheduledEvent) {
+    async fn guild_scheduled_event_update(
+        &self,
+        ctx: EventContext,
+        event: crate::model::ScheduledEvent,
+    ) {
         self.handler.guild_scheduled_event_update(ctx, event).await;
     }
 
-    async fn guild_scheduled_event_delete(&self, ctx: EventContext, event: crate::model::ScheduledEvent) {
+    async fn guild_scheduled_event_delete(
+        &self,
+        ctx: EventContext,
+        event: crate::model::ScheduledEvent,
+    ) {
         self.handler.guild_scheduled_event_delete(ctx, event).await;
     }
 
-    async fn guild_scheduled_event_user_add(&self, ctx: EventContext, subscribed: crate::model::GuildScheduledEventUserAddEvent) {
-        self.handler.guild_scheduled_event_user_add(ctx, subscribed).await;
+    async fn guild_scheduled_event_user_add(
+        &self,
+        ctx: EventContext,
+        subscribed: crate::model::GuildScheduledEventUserAddEvent,
+    ) {
+        self.handler
+            .guild_scheduled_event_user_add(ctx, subscribed)
+            .await;
     }
 
-    async fn guild_scheduled_event_user_remove(&self, ctx: EventContext, unsubscribed: crate::model::GuildScheduledEventUserRemoveEvent) {
-        self.handler.guild_scheduled_event_user_remove(ctx, unsubscribed).await;
+    async fn guild_scheduled_event_user_remove(
+        &self,
+        ctx: EventContext,
+        unsubscribed: crate::model::GuildScheduledEventUserRemoveEvent,
+    ) {
+        self.handler
+            .guild_scheduled_event_user_remove(ctx, unsubscribed)
+            .await;
     }
 
-    async fn stage_instance_create(&self, ctx: EventContext, stage_instance: crate::model::StageInstance) {
-        self.handler.stage_instance_create(ctx, stage_instance).await;
+    async fn stage_instance_create(
+        &self,
+        ctx: EventContext,
+        stage_instance: crate::model::StageInstance,
+    ) {
+        self.handler
+            .stage_instance_create(ctx, stage_instance)
+            .await;
     }
 
-    async fn stage_instance_update(&self, ctx: EventContext, stage_instance: crate::model::StageInstance) {
-        self.handler.stage_instance_update(ctx, stage_instance).await;
+    async fn stage_instance_update(
+        &self,
+        ctx: EventContext,
+        stage_instance: crate::model::StageInstance,
+    ) {
+        self.handler
+            .stage_instance_update(ctx, stage_instance)
+            .await;
     }
 
-    async fn stage_instance_delete(&self, ctx: EventContext, stage_instance: crate::model::StageInstance) {
-        self.handler.stage_instance_delete(ctx, stage_instance).await;
+    async fn stage_instance_delete(
+        &self,
+        ctx: EventContext,
+        stage_instance: crate::model::StageInstance,
+    ) {
+        self.handler
+            .stage_instance_delete(ctx, stage_instance)
+            .await;
     }
 
-    async fn soundboard_sounds(&self, ctx: EventContext, event: crate::model::SoundboardSoundsEvent) {
+    async fn soundboard_sounds(
+        &self,
+        ctx: EventContext,
+        event: crate::model::SoundboardSoundsEvent,
+    ) {
         self.handler.soundboard_sounds(ctx, event).await;
     }
 
-    async fn soundboard_sound_create(&self, ctx: EventContext, event: crate::model::SoundboardSoundCreateEvent) {
+    async fn soundboard_sound_create(
+        &self,
+        ctx: EventContext,
+        event: crate::model::SoundboardSoundCreateEvent,
+    ) {
         self.handler.soundboard_sound_create(ctx, event).await;
     }
 
-    async fn soundboard_sound_update(&self, ctx: EventContext, event: crate::model::SoundboardSoundUpdateEvent) {
+    async fn soundboard_sound_update(
+        &self,
+        ctx: EventContext,
+        event: crate::model::SoundboardSoundUpdateEvent,
+    ) {
         self.handler.soundboard_sound_update(ctx, event).await;
     }
 
-    async fn soundboard_sounds_update(&self, ctx: EventContext, event: crate::model::SoundboardSoundsUpdateEvent) {
+    async fn soundboard_sounds_update(
+        &self,
+        ctx: EventContext,
+        event: crate::model::SoundboardSoundsUpdateEvent,
+    ) {
         self.handler.soundboard_sounds_update(ctx, event).await;
     }
 
-    async fn soundboard_sound_delete(&self, ctx: EventContext, event: crate::model::SoundboardSoundDeleteEvent) {
+    async fn soundboard_sound_delete(
+        &self,
+        ctx: EventContext,
+        event: crate::model::SoundboardSoundDeleteEvent,
+    ) {
         self.handler.soundboard_sound_delete(ctx, event).await;
     }
 
-    async fn voice_server_update(&self, ctx: EventContext, event: crate::model::VoiceServerUpdateEvent) {
+    async fn voice_server_update(
+        &self,
+        ctx: EventContext,
+        event: crate::model::VoiceServerUpdateEvent,
+    ) {
         self.handler.voice_server_update(ctx, event).await;
     }
 
-    async fn voice_channel_status_update(&self, ctx: EventContext, old: Option<String>, status: Option<String>, id: crate::model::ChannelId, guild_id: crate::model::GuildId) {
-        self.handler.voice_channel_status_update(ctx, old, status, id, guild_id).await;
+    async fn voice_channel_status_update(
+        &self,
+        ctx: EventContext,
+        old: Option<String>,
+        status: Option<String>,
+        id: crate::model::ChannelId,
+        guild_id: crate::model::GuildId,
+    ) {
+        self.handler
+            .voice_channel_status_update(ctx, old, status, id, guild_id)
+            .await;
     }
 
     async fn entitlement_create(&self, ctx: EventContext, entitlement: crate::model::Entitlement) {
@@ -922,7 +1386,8 @@ mod tests {
             "session_id":"fixture", "deaf":false, "mute":false,
             "self_deaf":false, "self_mute":false, "self_video":false,
             "suppress":false
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]

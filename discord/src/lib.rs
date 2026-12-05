@@ -76,7 +76,6 @@ pub mod voice;
 pub mod webhook;
 
 /// Low-level escape hatches for advanced integrations.
-#[allow(missing_docs)]
 pub use {serenity, songbird};
 
 /// Read an environment variable, returning a clear error if missing.
@@ -88,4 +87,3 @@ pub fn env(name: &str) -> crate::error::Result<String> {
     std::env::var(name)
         .map_err(|_| crate::error::Error::other(format!("environment variable '{name}' not set")))
 }
-

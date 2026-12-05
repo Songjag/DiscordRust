@@ -187,7 +187,9 @@ async fn guild_admin_example(ctx: Context) -> Result<()> {
 
     // Category + channel: create the channel inside the category, move it
     // out, then delete both. Deleting a category never deletes its channels.
-    let category = ctx.create_category("Demo category", ChannelOptions::new()).await?;
+    let category = ctx
+        .create_category("Demo category", ChannelOptions::new())
+        .await?;
     let channel = ctx
         .create_text_channel(
             "demo-channel",
@@ -234,10 +236,12 @@ async fn guild_admin_example(ctx: Context) -> Result<()> {
 // invites, pins, typing, forum posts, soundboard, bulk ban and prune.
 // Never called at startup; real commands must authorize their invoker.
 #[allow(dead_code)]
-async fn extras_example(ctx: Context, forum_channel: ChannelId, stage_channel: ChannelId) -> Result<()> {
-    let _entries = ctx
-        .audit_logs(AuditLogQuery::new().limit(10))
-        .await?;
+async fn extras_example(
+    ctx: Context,
+    forum_channel: ChannelId,
+    stage_channel: ChannelId,
+) -> Result<()> {
+    let _entries = ctx.audit_logs(AuditLogQuery::new().limit(10)).await?;
     let invite = ctx
         .create_invite(InviteOptions::new().max_age_seconds(3600).max_uses(1))
         .await?;
@@ -344,7 +348,9 @@ fn parse_guild_id(raw: Option<String>) -> Result<Option<GuildId>> {
     }
 }
 
-fn parse_demo_shards(value: std::result::Result<String, std::env::VarError>) -> Result<Option<u32>> {
+fn parse_demo_shards(
+    value: std::result::Result<String, std::env::VarError>,
+) -> Result<Option<u32>> {
     match value {
         Ok(raw) => raw
             .trim()
@@ -532,7 +538,13 @@ async fn slow(ctx: Context) -> Result<()> {
     Ok(())
 }
 
-#[slash(name = "heavy", description = "Heavy demo (one at a time, queued)", max_concurrency = 1, per = "global", wait = true)]
+#[slash(
+    name = "heavy",
+    description = "Heavy demo (one at a time, queued)",
+    max_concurrency = 1,
+    per = "global",
+    wait = true
+)]
 async fn heavy(ctx: Context) -> Result<()> {
     ctx.respond("Working…").await?;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
@@ -604,7 +616,6 @@ async fn daily_demo(_state: Arc<BotState>) -> Result<()> {
 async fn demo_background_task(_state: Arc<BotState>) -> Result<()> {
     Ok(())
 }
-
 
 // ── Ported from the previous dcr/test: music queue, guild-admin roles,
 // ── poll, and the slash panel/modal/private/defer demos ─────────────────
@@ -688,7 +699,12 @@ async fn mkrole(ctx: Context) -> Result<()> {
         return ctx.respond("Usage: `!mkrole <role name>`").await;
     }
     let role = ctx
-        .create_role(RoleOptions::new().name(name).color(Color::GREEN).hoist(true))
+        .create_role(
+            RoleOptions::new()
+                .name(name)
+                .color(Color::GREEN)
+                .hoist(true),
+        )
         .await?;
     ctx.add_role(ctx.author().id, role.id).await?;
     ctx.respond(format!(
@@ -704,9 +720,7 @@ async fn rmrole(ctx: Context) -> Result<()> {
     if name.is_empty() {
         return ctx.respond("Usage: `!rmrole <role name>`").await;
     }
-    let guild_id = ctx
-        .guild_id()
-        .ok_or_else(|| Error::other("guild only"))?;
+    let guild_id = ctx.guild_id().ok_or_else(|| Error::other("guild only"))?;
     let role_id = ctx.cache().guild(guild_id).and_then(|guild| {
         guild
             .roles
@@ -862,7 +876,20 @@ async fn setup(bot: &mut Bot) -> Result<()> {
     ] {
         bot.add_command(command).await?;
     }
-    for command in [daily_slash(), report(), feedback(), echo(), pick(), hello(), choose_fruit(), heavy(), slash_panel(), slash_modal(), slash_private(), slash_defer()] {
+    for command in [
+        daily_slash(),
+        report(),
+        feedback(),
+        echo(),
+        pick(),
+        hello(),
+        choose_fruit(),
+        heavy(),
+        slash_panel(),
+        slash_modal(),
+        slash_private(),
+        slash_defer(),
+    ] {
         bot.add_slash(command)?;
     }
 
@@ -1033,8 +1060,7 @@ fn fetch_public_ip() -> Option<String> {
     use std::io::{Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
     let addr = ("api.ipify.org", 80).to_socket_addrs().ok()?.next()?;
-    let mut stream =
-        TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5)).ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5)).ok()?;
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
         .ok()?;
@@ -1048,7 +1074,9 @@ fn fetch_public_ip() -> Option<String> {
     stream.read_to_string(&mut response).ok()?;
     let body = response.split("\r\n\r\n").nth(1)?.trim();
     // Sanity check: the body must really be an IP address.
-    body.parse::<std::net::IpAddr>().ok().map(|_| body.to_owned())
+    body.parse::<std::net::IpAddr>()
+        .ok()
+        .map(|_| body.to_owned())
 }
 
 /// LAN address of this machine (the interface used for outbound
@@ -1382,7 +1410,10 @@ async fn on_ready(_ctx: EventContext, ready: discord::model::Ready) {
 
 #[event]
 async fn on_typing_start(_ctx: EventContext, event: discord::model::TypingStartEvent) {
-    eprintln!("User {} is typing in channel {}", event.user_id, event.channel_id);
+    eprintln!(
+        "User {} is typing in channel {}",
+        event.user_id, event.channel_id
+    );
 }
 
 #[event]

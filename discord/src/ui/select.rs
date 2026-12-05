@@ -26,6 +26,7 @@ pub struct SelectOption {
 }
 
 impl SelectOption {
+    /// Create an unselected option from its visible label and submitted value.
     pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -35,11 +36,13 @@ impl SelectOption {
         }
     }
 
+    /// Set the description displayed beneath this option's label.
     pub fn description(mut self, desc: impl Into<String>) -> Self {
         self.description = Some(desc.into());
         self
     }
 
+    /// Choose whether the option is initially selected.
     pub fn default(mut self, is_default: bool) -> Self {
         self.default = is_default;
         self
@@ -78,6 +81,7 @@ pub struct Select {
 }
 
 impl Select {
+    /// Create an empty select menu requiring exactly one choice by default.
     pub fn new(custom_id: impl Into<String>) -> Self {
         Self {
             custom_id: custom_id.into(),
@@ -91,36 +95,43 @@ impl Select {
         }
     }
 
+    /// Set the text displayed before the user selects an option.
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = Some(text.into());
         self
     }
 
+    /// Set the minimum number of choices a user must select.
     pub fn min_values(mut self, min: u8) -> Self {
         self.min_values = min;
         self
     }
 
+    /// Set the maximum number of choices a user may select.
     pub fn max_values(mut self, max: u8) -> Self {
         self.max_values = max;
         self
     }
 
+    /// Append one choice to the menu.
     pub fn option(mut self, option: SelectOption) -> Self {
         self.options.push(option);
         self
     }
 
+    /// Append several choices to the menu.
     pub fn options(mut self, options: impl IntoIterator<Item = SelectOption>) -> Self {
         self.options.extend(options);
         self
     }
 
+    /// Set the action row containing this menu, numbered 0 through 4.
     pub fn row(mut self, row: u8) -> Self {
         self.row = Some(row);
         self
     }
 
+    /// Choose whether the menu is disabled.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self

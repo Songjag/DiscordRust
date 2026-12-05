@@ -12,6 +12,7 @@ use crate::model::Permissions;
 /// A predicate that runs before an application command.
 #[async_trait]
 pub trait AppCheck: Send + Sync + 'static {
+    /// Allow invocation with `Ok(())`, or return an error to block the command.
     async fn run(&self, ctx: &Context) -> Result<()>;
 }
 
@@ -70,14 +71,17 @@ impl AppCheck for HasPermission {
 pub mod prelude {
     use super::*;
 
+    /// Create an application-command check allowing only configured bot owners.
     pub fn owner_only() -> BoxedAppCheck {
         Arc::new(OwnerOnly)
     }
 
+    /// Create an application-command check requiring a guild invocation.
     pub fn guild_only() -> BoxedAppCheck {
         Arc::new(GuildOnly)
     }
 
+    /// Create an application-command check requiring the caller's channel permissions.
     pub fn has_permission(perms: Permissions) -> BoxedAppCheck {
         Arc::new(HasPermission(perms))
     }

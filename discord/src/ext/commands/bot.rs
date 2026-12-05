@@ -158,6 +158,22 @@ pub type PrefixResolver = Arc<
 /// High-level bot with prefix + slash command dispatch and cog support.
 ///
 /// Analogous to `discord.ext.commands.Bot`.
+///
+/// ```no_run
+/// use discord::prelude::*;
+///
+/// #[command]
+/// async fn ping(ctx: Context) -> Result<()> {
+///     ctx.send("Pong!").await?;
+///     Ok(())
+/// }
+///
+/// # async fn example() -> Result<()> {
+/// let bot = Bot::new("!");
+/// bot.add_command(ping()).await?;
+/// bot.run(env("DISCORD_TOKEN")?).await
+/// # }
+/// ```
 pub struct Bot {
     prefix: String,
     additional_prefixes: Vec<String>,
@@ -328,17 +344,19 @@ impl Bot {
         Ok(())
     }
 
-    /// Gateway intents. Default: guilds, messages, DMs, reactions, message content.
+    /// Set the activity sent when the bot connects.
     pub fn activity(mut self, activity: crate::model::Activity) -> Self {
         self.activity = Some(activity);
         self
     }
 
+    /// Set the online status sent when the bot connects.
     pub fn status(mut self, status: crate::model::Status) -> Self {
         self.status = status;
         self
     }
 
+    /// Set gateway intents; the defaults include guilds, messages, DMs, reactions, and message content.
     pub fn intents(mut self, intents: Intents) -> Self {
         self.intents = intents;
         self
@@ -444,6 +462,7 @@ impl Bot {
         self
     }
 
+    /// Choose whether mentioning the bot can invoke prefix commands.
     pub fn mention_prefix(mut self, yes: bool) -> Self {
         self.mention_prefix = yes;
         self
@@ -1022,11 +1041,7 @@ struct RawEventForwarder {
 
 #[async_trait]
 impl serenity::client::RawEventHandler for RawEventForwarder {
-    async fn raw_event(
-        &self,
-        ctx: serenity::client::Context,
-        event: crate::model::GatewayEvent,
-    ) {
+    async fn raw_event(&self, ctx: serenity::client::Context, event: crate::model::GatewayEvent) {
         if let Some(handler) = &self.user_event_handler {
             handler.raw_event(ctx, event).await;
         }
@@ -1690,14 +1705,17 @@ impl serenity::client::EventHandler for Dispatcher {
         self.invoke_prefix_command(cmd, cmd_ctx).await;
     }
 
-
     async fn resume(&self, ctx: serenity::client::Context, event: crate::model::ResumedEvent) {
         if let Some(handler) = &self.user_event_handler {
             handler.resume(ctx, event).await;
         }
     }
 
-    async fn cache_ready(&self, ctx: serenity::client::Context, guilds: Vec<crate::model::GuildId>) {
+    async fn cache_ready(
+        &self,
+        ctx: serenity::client::Context,
+        guilds: Vec<crate::model::GuildId>,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.cache_ready(ctx, guilds).await;
         }
@@ -1709,313 +1727,565 @@ impl serenity::client::EventHandler for Dispatcher {
         }
     }
 
-    async fn shard_stage_update(&self, ctx: serenity::client::Context, event: crate::model::ShardStageUpdateEvent) {
+    async fn shard_stage_update(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::ShardStageUpdateEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.shard_stage_update(ctx, event).await;
         }
     }
 
-    async fn channel_create(&self, ctx: serenity::client::Context, channel: crate::model::GuildChannel) {
+    async fn channel_create(
+        &self,
+        ctx: serenity::client::Context,
+        channel: crate::model::GuildChannel,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.channel_create(ctx, channel).await;
         }
     }
 
-    async fn category_create(&self, ctx: serenity::client::Context, category: crate::model::GuildChannel) {
+    async fn category_create(
+        &self,
+        ctx: serenity::client::Context,
+        category: crate::model::GuildChannel,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.category_create(ctx, category).await;
         }
     }
 
-    async fn category_delete(&self, ctx: serenity::client::Context, category: crate::model::GuildChannel) {
+    async fn category_delete(
+        &self,
+        ctx: serenity::client::Context,
+        category: crate::model::GuildChannel,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.category_delete(ctx, category).await;
         }
     }
 
-    async fn channel_delete(&self, ctx: serenity::client::Context, channel: crate::model::GuildChannel, messages: Option<Vec<crate::model::Message>>) {
+    async fn channel_delete(
+        &self,
+        ctx: serenity::client::Context,
+        channel: crate::model::GuildChannel,
+        messages: Option<Vec<crate::model::Message>>,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.channel_delete(ctx, channel, messages).await;
         }
     }
 
-    async fn channel_update(&self, ctx: serenity::client::Context, old: Option<crate::model::GuildChannel>, new: crate::model::GuildChannel) {
+    async fn channel_update(
+        &self,
+        ctx: serenity::client::Context,
+        old: Option<crate::model::GuildChannel>,
+        new: crate::model::GuildChannel,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.channel_update(ctx, old, new).await;
         }
     }
 
-    async fn channel_pins_update(&self, ctx: serenity::client::Context, pin: crate::model::ChannelPinsUpdateEvent) {
+    async fn channel_pins_update(
+        &self,
+        ctx: serenity::client::Context,
+        pin: crate::model::ChannelPinsUpdateEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.channel_pins_update(ctx, pin).await;
         }
     }
 
-    async fn guild_update(&self, ctx: serenity::client::Context, old: Option<crate::model::Guild>, new: crate::model::PartialGuild) {
+    async fn guild_update(
+        &self,
+        ctx: serenity::client::Context,
+        old: Option<crate::model::Guild>,
+        new: crate::model::PartialGuild,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.guild_update(ctx, old, new).await;
         }
     }
 
-    async fn guild_ban_addition(&self, ctx: serenity::client::Context, guild_id: crate::model::GuildId, banned_user: crate::model::User) {
+    async fn guild_ban_addition(
+        &self,
+        ctx: serenity::client::Context,
+        guild_id: crate::model::GuildId,
+        banned_user: crate::model::User,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.guild_ban_addition(ctx, guild_id, banned_user).await;
         }
     }
 
-    async fn guild_ban_removal(&self, ctx: serenity::client::Context, guild_id: crate::model::GuildId, unbanned_user: crate::model::User) {
+    async fn guild_ban_removal(
+        &self,
+        ctx: serenity::client::Context,
+        guild_id: crate::model::GuildId,
+        unbanned_user: crate::model::User,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.guild_ban_removal(ctx, guild_id, unbanned_user).await;
+            handler
+                .guild_ban_removal(ctx, guild_id, unbanned_user)
+                .await;
         }
     }
 
-    async fn guild_emojis_update(&self, ctx: serenity::client::Context, guild_id: crate::model::GuildId, current_state: std::collections::HashMap<crate::model::EmojiId, crate::model::Emoji>) {
+    async fn guild_emojis_update(
+        &self,
+        ctx: serenity::client::Context,
+        guild_id: crate::model::GuildId,
+        current_state: std::collections::HashMap<crate::model::EmojiId, crate::model::Emoji>,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.guild_emojis_update(ctx, guild_id, current_state).await;
+            handler
+                .guild_emojis_update(ctx, guild_id, current_state)
+                .await;
         }
     }
 
-    async fn guild_stickers_update(&self, ctx: serenity::client::Context, guild_id: crate::model::GuildId, current_state: std::collections::HashMap<crate::model::StickerId, crate::model::Sticker>) {
+    async fn guild_stickers_update(
+        &self,
+        ctx: serenity::client::Context,
+        guild_id: crate::model::GuildId,
+        current_state: std::collections::HashMap<crate::model::StickerId, crate::model::Sticker>,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.guild_stickers_update(ctx, guild_id, current_state).await;
+            handler
+                .guild_stickers_update(ctx, guild_id, current_state)
+                .await;
         }
     }
 
-    async fn guild_integrations_update(&self, ctx: serenity::client::Context, guild_id: crate::model::GuildId) {
+    async fn guild_integrations_update(
+        &self,
+        ctx: serenity::client::Context,
+        guild_id: crate::model::GuildId,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.guild_integrations_update(ctx, guild_id).await;
         }
     }
 
-    async fn guild_members_chunk(&self, ctx: serenity::client::Context, chunk: crate::model::GuildMembersChunkEvent) {
+    async fn guild_members_chunk(
+        &self,
+        ctx: serenity::client::Context,
+        chunk: crate::model::GuildMembersChunkEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.guild_members_chunk(ctx, chunk).await;
         }
     }
 
-    async fn guild_role_update(&self, ctx: serenity::client::Context, old: Option<crate::model::Role>, new: crate::model::Role) {
+    async fn guild_role_update(
+        &self,
+        ctx: serenity::client::Context,
+        old: Option<crate::model::Role>,
+        new: crate::model::Role,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.guild_role_update(ctx, old, new).await;
         }
     }
 
-    async fn guild_audit_log_entry_create(&self, ctx: serenity::client::Context, entry: crate::model::AuditLogEntry, guild_id: crate::model::GuildId) {
+    async fn guild_audit_log_entry_create(
+        &self,
+        ctx: serenity::client::Context,
+        entry: crate::model::AuditLogEntry,
+        guild_id: crate::model::GuildId,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.guild_audit_log_entry_create(ctx, entry, guild_id).await;
+            handler
+                .guild_audit_log_entry_create(ctx, entry, guild_id)
+                .await;
         }
     }
 
-    async fn integration_create(&self, ctx: serenity::client::Context, integration: crate::model::Integration) {
+    async fn integration_create(
+        &self,
+        ctx: serenity::client::Context,
+        integration: crate::model::Integration,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.integration_create(ctx, integration).await;
         }
     }
 
-    async fn integration_update(&self, ctx: serenity::client::Context, integration: crate::model::Integration) {
+    async fn integration_update(
+        &self,
+        ctx: serenity::client::Context,
+        integration: crate::model::Integration,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.integration_update(ctx, integration).await;
         }
     }
 
-    async fn integration_delete(&self, ctx: serenity::client::Context, integration_id: crate::model::IntegrationId, guild_id: crate::model::GuildId, application_id: Option<crate::model::ApplicationId>) {
+    async fn integration_delete(
+        &self,
+        ctx: serenity::client::Context,
+        integration_id: crate::model::IntegrationId,
+        guild_id: crate::model::GuildId,
+        application_id: Option<crate::model::ApplicationId>,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.integration_delete(ctx, integration_id, guild_id, application_id).await;
+            handler
+                .integration_delete(ctx, integration_id, guild_id, application_id)
+                .await;
         }
     }
 
-    async fn webhook_update(&self, ctx: serenity::client::Context, guild_id: crate::model::GuildId, belongs_to_channel_id: crate::model::ChannelId) {
+    async fn webhook_update(
+        &self,
+        ctx: serenity::client::Context,
+        guild_id: crate::model::GuildId,
+        belongs_to_channel_id: crate::model::ChannelId,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.webhook_update(ctx, guild_id, belongs_to_channel_id).await;
+            handler
+                .webhook_update(ctx, guild_id, belongs_to_channel_id)
+                .await;
         }
     }
 
-    async fn presence_update(&self, ctx: serenity::client::Context, new_data: crate::model::Presence) {
+    async fn presence_update(
+        &self,
+        ctx: serenity::client::Context,
+        new_data: crate::model::Presence,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.presence_update(ctx, new_data).await;
         }
     }
 
-    async fn presence_replace(&self, ctx: serenity::client::Context, presences: Vec<crate::model::Presence>) {
+    async fn presence_replace(
+        &self,
+        ctx: serenity::client::Context,
+        presences: Vec<crate::model::Presence>,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.presence_replace(ctx, presences).await;
         }
     }
 
-    async fn typing_start(&self, ctx: serenity::client::Context, event: crate::model::TypingStartEvent) {
+    async fn typing_start(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::TypingStartEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.typing_start(ctx, event).await;
         }
     }
 
-    async fn user_update(&self, ctx: serenity::client::Context, old: Option<crate::model::CurrentUser>, new: crate::model::CurrentUser) {
+    async fn user_update(
+        &self,
+        ctx: serenity::client::Context,
+        old: Option<crate::model::CurrentUser>,
+        new: crate::model::CurrentUser,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.user_update(ctx, old, new).await;
         }
     }
 
-    async fn message_delete_bulk(&self, ctx: serenity::client::Context, channel_id: crate::model::ChannelId, multiple_deleted_messages_ids: Vec<crate::model::MessageId>, guild_id: Option<crate::model::GuildId>) {
+    async fn message_delete_bulk(
+        &self,
+        ctx: serenity::client::Context,
+        channel_id: crate::model::ChannelId,
+        multiple_deleted_messages_ids: Vec<crate::model::MessageId>,
+        guild_id: Option<crate::model::GuildId>,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.message_delete_bulk(ctx, channel_id, multiple_deleted_messages_ids, guild_id).await;
+            handler
+                .message_delete_bulk(ctx, channel_id, multiple_deleted_messages_ids, guild_id)
+                .await;
         }
     }
 
-    async fn reaction_remove_all(&self, ctx: serenity::client::Context, channel_id: crate::model::ChannelId, removed_from_message_id: crate::model::MessageId) {
+    async fn reaction_remove_all(
+        &self,
+        ctx: serenity::client::Context,
+        channel_id: crate::model::ChannelId,
+        removed_from_message_id: crate::model::MessageId,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.reaction_remove_all(ctx, channel_id, removed_from_message_id).await;
+            handler
+                .reaction_remove_all(ctx, channel_id, removed_from_message_id)
+                .await;
         }
     }
 
-    async fn reaction_remove_emoji(&self, ctx: serenity::client::Context, removed_reactions: crate::model::Reaction) {
+    async fn reaction_remove_emoji(
+        &self,
+        ctx: serenity::client::Context,
+        removed_reactions: crate::model::Reaction,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.reaction_remove_emoji(ctx, removed_reactions).await;
         }
     }
 
-    async fn poll_vote_add(&self, ctx: serenity::client::Context, event: crate::model::MessagePollVoteAddEvent) {
+    async fn poll_vote_add(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::MessagePollVoteAddEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.poll_vote_add(ctx, event).await;
         }
     }
 
-    async fn poll_vote_remove(&self, ctx: serenity::client::Context, event: crate::model::MessagePollVoteRemoveEvent) {
+    async fn poll_vote_remove(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::MessagePollVoteRemoveEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.poll_vote_remove(ctx, event).await;
         }
     }
 
-    async fn command_permissions_update(&self, ctx: serenity::client::Context, permission: crate::model::CommandPermissions) {
+    async fn command_permissions_update(
+        &self,
+        ctx: serenity::client::Context,
+        permission: crate::model::CommandPermissions,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.command_permissions_update(ctx, permission).await;
         }
     }
 
-    async fn thread_update(&self, ctx: serenity::client::Context, old: Option<crate::model::GuildChannel>, new: crate::model::GuildChannel) {
+    async fn thread_update(
+        &self,
+        ctx: serenity::client::Context,
+        old: Option<crate::model::GuildChannel>,
+        new: crate::model::GuildChannel,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.thread_update(ctx, old, new).await;
         }
     }
 
-    async fn thread_list_sync(&self, ctx: serenity::client::Context, thread_list_sync: crate::model::ThreadListSyncEvent) {
+    async fn thread_list_sync(
+        &self,
+        ctx: serenity::client::Context,
+        thread_list_sync: crate::model::ThreadListSyncEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.thread_list_sync(ctx, thread_list_sync).await;
         }
     }
 
-    async fn thread_member_update(&self, ctx: serenity::client::Context, thread_member: crate::model::ThreadMember) {
+    async fn thread_member_update(
+        &self,
+        ctx: serenity::client::Context,
+        thread_member: crate::model::ThreadMember,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.thread_member_update(ctx, thread_member).await;
         }
     }
 
-    async fn thread_members_update(&self, ctx: serenity::client::Context, thread_members_update: crate::model::ThreadMembersUpdateEvent) {
+    async fn thread_members_update(
+        &self,
+        ctx: serenity::client::Context,
+        thread_members_update: crate::model::ThreadMembersUpdateEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.thread_members_update(ctx, thread_members_update).await;
+            handler
+                .thread_members_update(ctx, thread_members_update)
+                .await;
         }
     }
 
-    async fn guild_scheduled_event_create(&self, ctx: serenity::client::Context, event: crate::model::ScheduledEvent) {
+    async fn guild_scheduled_event_create(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::ScheduledEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.guild_scheduled_event_create(ctx, event).await;
         }
     }
 
-    async fn guild_scheduled_event_update(&self, ctx: serenity::client::Context, event: crate::model::ScheduledEvent) {
+    async fn guild_scheduled_event_update(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::ScheduledEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.guild_scheduled_event_update(ctx, event).await;
         }
     }
 
-    async fn guild_scheduled_event_delete(&self, ctx: serenity::client::Context, event: crate::model::ScheduledEvent) {
+    async fn guild_scheduled_event_delete(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::ScheduledEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.guild_scheduled_event_delete(ctx, event).await;
         }
     }
 
-    async fn guild_scheduled_event_user_add(&self, ctx: serenity::client::Context, subscribed: crate::model::GuildScheduledEventUserAddEvent) {
+    async fn guild_scheduled_event_user_add(
+        &self,
+        ctx: serenity::client::Context,
+        subscribed: crate::model::GuildScheduledEventUserAddEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.guild_scheduled_event_user_add(ctx, subscribed).await;
+            handler
+                .guild_scheduled_event_user_add(ctx, subscribed)
+                .await;
         }
     }
 
-    async fn guild_scheduled_event_user_remove(&self, ctx: serenity::client::Context, unsubscribed: crate::model::GuildScheduledEventUserRemoveEvent) {
+    async fn guild_scheduled_event_user_remove(
+        &self,
+        ctx: serenity::client::Context,
+        unsubscribed: crate::model::GuildScheduledEventUserRemoveEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.guild_scheduled_event_user_remove(ctx, unsubscribed).await;
+            handler
+                .guild_scheduled_event_user_remove(ctx, unsubscribed)
+                .await;
         }
     }
 
-    async fn stage_instance_create(&self, ctx: serenity::client::Context, stage_instance: crate::model::StageInstance) {
+    async fn stage_instance_create(
+        &self,
+        ctx: serenity::client::Context,
+        stage_instance: crate::model::StageInstance,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.stage_instance_create(ctx, stage_instance).await;
         }
     }
 
-    async fn stage_instance_update(&self, ctx: serenity::client::Context, stage_instance: crate::model::StageInstance) {
+    async fn stage_instance_update(
+        &self,
+        ctx: serenity::client::Context,
+        stage_instance: crate::model::StageInstance,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.stage_instance_update(ctx, stage_instance).await;
         }
     }
 
-    async fn stage_instance_delete(&self, ctx: serenity::client::Context, stage_instance: crate::model::StageInstance) {
+    async fn stage_instance_delete(
+        &self,
+        ctx: serenity::client::Context,
+        stage_instance: crate::model::StageInstance,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.stage_instance_delete(ctx, stage_instance).await;
         }
     }
 
-    async fn soundboard_sounds(&self, ctx: serenity::client::Context, event: crate::model::SoundboardSoundsEvent) {
+    async fn soundboard_sounds(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::SoundboardSoundsEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.soundboard_sounds(ctx, event).await;
         }
     }
 
-    async fn soundboard_sound_create(&self, ctx: serenity::client::Context, event: crate::model::SoundboardSoundCreateEvent) {
+    async fn soundboard_sound_create(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::SoundboardSoundCreateEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.soundboard_sound_create(ctx, event).await;
         }
     }
 
-    async fn soundboard_sound_update(&self, ctx: serenity::client::Context, event: crate::model::SoundboardSoundUpdateEvent) {
+    async fn soundboard_sound_update(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::SoundboardSoundUpdateEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.soundboard_sound_update(ctx, event).await;
         }
     }
 
-    async fn soundboard_sounds_update(&self, ctx: serenity::client::Context, event: crate::model::SoundboardSoundsUpdateEvent) {
+    async fn soundboard_sounds_update(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::SoundboardSoundsUpdateEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.soundboard_sounds_update(ctx, event).await;
         }
     }
 
-    async fn soundboard_sound_delete(&self, ctx: serenity::client::Context, event: crate::model::SoundboardSoundDeleteEvent) {
+    async fn soundboard_sound_delete(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::SoundboardSoundDeleteEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.soundboard_sound_delete(ctx, event).await;
         }
     }
 
-    async fn voice_server_update(&self, ctx: serenity::client::Context, event: crate::model::VoiceServerUpdateEvent) {
+    async fn voice_server_update(
+        &self,
+        ctx: serenity::client::Context,
+        event: crate::model::VoiceServerUpdateEvent,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.voice_server_update(ctx, event).await;
         }
     }
 
-    async fn voice_channel_status_update(&self, ctx: serenity::client::Context, old: Option<String>, status: Option<String>, id: crate::model::ChannelId, guild_id: crate::model::GuildId) {
+    async fn voice_channel_status_update(
+        &self,
+        ctx: serenity::client::Context,
+        old: Option<String>,
+        status: Option<String>,
+        id: crate::model::ChannelId,
+        guild_id: crate::model::GuildId,
+    ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.voice_channel_status_update(ctx, old, status, id, guild_id).await;
+            handler
+                .voice_channel_status_update(ctx, old, status, id, guild_id)
+                .await;
         }
     }
 
-    async fn entitlement_create(&self, ctx: serenity::client::Context, entitlement: crate::model::Entitlement) {
+    async fn entitlement_create(
+        &self,
+        ctx: serenity::client::Context,
+        entitlement: crate::model::Entitlement,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.entitlement_create(ctx, entitlement).await;
         }
     }
 
-    async fn entitlement_update(&self, ctx: serenity::client::Context, entitlement: crate::model::Entitlement) {
+    async fn entitlement_update(
+        &self,
+        ctx: serenity::client::Context,
+        entitlement: crate::model::Entitlement,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.entitlement_update(ctx, entitlement).await;
         }
     }
 
-    async fn entitlement_delete(&self, ctx: serenity::client::Context, entitlement: crate::model::Entitlement) {
+    async fn entitlement_delete(
+        &self,
+        ctx: serenity::client::Context,
+        entitlement: crate::model::Entitlement,
+    ) {
         if let Some(handler) = &self.user_event_handler {
             handler.entitlement_delete(ctx, entitlement).await;
         }
@@ -2198,7 +2468,9 @@ impl serenity::client::EventHandler for Dispatcher {
         execution: crate::model::AutoModActionExecution,
     ) {
         if let Some(handler) = &self.user_event_handler {
-            handler.auto_moderation_action_execution(ctx, execution).await;
+            handler
+                .auto_moderation_action_execution(ctx, execution)
+                .await;
         }
     }
 
@@ -2500,12 +2772,9 @@ mod tests {
                     .await
             }
         });
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            started.notified(),
-        )
-        .await
-        .expect("first invocation should reach the callback");
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .expect("first invocation should reach the callback");
 
         // Second invocation (same author, same bucket) is rejected
         // fail-fast by the dispatcher and never reaches the callback.

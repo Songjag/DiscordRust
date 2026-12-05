@@ -11,8 +11,11 @@ use crate::ext::commands::Context;
 /// Value offered by an autocomplete provider (never a raw Serenity type).
 #[derive(Clone, Debug, PartialEq)]
 pub enum AutocompleteValue {
+    /// A string choice value.
     String(String),
+    /// An integer choice value, represented without floating-point conversion.
     Integer(i64),
+    /// A floating-point choice value, validated before sending to Discord.
     Number(f64),
 }
 impl From<f64> for AutocompleteValue {
@@ -34,12 +37,15 @@ impl From<i64> for AutocompleteValue {
 /// A label and typed value. Providers normally return pairs, not this type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutocompleteChoice {
+    /// Label displayed in the suggestion list.
     pub name: String,
+    /// Typed value submitted when the user chooses this suggestion.
     pub value: AutocompleteValue,
 }
 
 /// Provider output: plain Vec pairs or the framework Result of Vec pairs.
 pub trait IntoAutocompleteChoices {
+    /// Convert provider output into typed choices, preserving any provider error.
     fn into_autocomplete_choices(self) -> Result<Vec<AutocompleteChoice>>;
 }
 impl<T: Into<AutocompleteValue>> IntoAutocompleteChoices for Vec<(String, T)> {
@@ -59,6 +65,7 @@ impl<T: Into<AutocompleteValue>> IntoAutocompleteChoices for Result<Vec<(String,
     }
 }
 
+/// Asynchronous suggestion provider receiving the context and focused option text.
 pub type AutocompleteCallback = Arc<
     dyn Fn(Context, String) -> Pin<Box<dyn Future<Output = Result<Vec<AutocompleteChoice>>> + Send>>
         + Send
@@ -160,7 +167,14 @@ fn sanitize(
                     if value.is_finite() && value.abs() <= 9_007_199_254_740_992.0 =>
                 {
                     // Normalize signed zero so equivalent numeric values deduplicate.
-                    (*value, if *value == 0.0 { "0".into() } else { value.to_string() })
+                    (
+                        *value,
+                        if *value == 0.0 {
+                            "0".into()
+                        } else {
+                            value.to_string()
+                        },
+                    )
                 }
                 _ => return false,
             };
@@ -290,14 +304,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn number_focus_and_fractional_wire_choices_validate_finite_discord_and_parameter_bounds() {
+    async fn number_focus_and_fractional_wire_choices_validate_finite_discord_and_parameter_bounds()
+    {
         let parameter = SlashParameter::new::<Option<f64>>("ratio", "Ratio")
             .autocomplete(Arc::new(|_, _| Box::pin(async { Ok(Vec::new()) })));
         let mut command = command();
         command.options[0] = parameter.clone();
-        let data = payload("pick", json!([{"name":"ratio", "type":10, "value":"-1.", "focused":true}]));
+        let data = payload(
+            "pick",
+            json!([{"name":"ratio", "type":10, "value":"-1.", "focused":true}]),
+        );
         assert_eq!(focused_parameter(&command, &data).unwrap().1, "-1.");
-        let wrong = payload("pick", json!([{"name":"ratio", "type":4, "value":"1", "focused":true}]));
+        let wrong = payload(
+            "pick",
+            json!([{"name":"ratio", "type":4, "value":"1", "focused":true}]),
+        );
         assert!(focused_parameter(&command, &wrong).is_err());
         let wire = to_value(parameter.create_option()).unwrap();
         assert_eq!(wire["type"], 10);
@@ -328,7 +349,14 @@ mod tests {
         let integer = SlashParameter::new::<i64>("count", "Count");
         assert!(sanitize(choices, &integer).is_empty());
         let number = SlashParameter::new::<f64>("ratio", "Ratio");
-        assert!(sanitize(vec![AutocompleteChoice { name: "Wrong".into(), value: AutocompleteValue::Integer(1) }], &number).is_empty());
+        assert!(sanitize(
+            vec![AutocompleteChoice {
+                name: "Wrong".into(),
+                value: AutocompleteValue::Integer(1)
+            }],
+            &number
+        )
+        .is_empty());
     }
 
     #[test]
@@ -395,9 +423,13 @@ mod tests {
         assert!(sanitize(vec![string("Wrong type", "3")], &parameter).is_empty());
         // Only static registration is i32-limited; autocomplete has an i64 builder.
         let wide = vec![("Beyond i32".into(), 2_147_483_648_i64)]
-            .into_autocomplete_choices().unwrap();
+            .into_autocomplete_choices()
+            .unwrap();
         let wide = sanitize(wide, &SlashParameter::new::<i64>("count", "Count"));
-        assert_eq!(to_value(response(wide)).unwrap()["choices"][0]["value"].as_i64(), Some(2_147_483_648));
+        assert_eq!(
+            to_value(response(wide)).unwrap()["choices"][0]["value"].as_i64(),
+            Some(2_147_483_648)
+        );
         let parameter = SlashParameter::new::<String>("text", "Text")
             .min(2.0)
             .max(2.0);

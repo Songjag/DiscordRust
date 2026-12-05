@@ -11,13 +11,21 @@ use crate::model::{Attachment, Channel, GuildId, Member, PartialChannel, Role, U
 /// Supported Discord option kinds (Member and User both register as User).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlashOptionKind {
+    /// Text supplied by the user.
     String,
+    /// An integer supplied by the user.
     Integer,
+    /// A floating-point number supplied by the user.
     Number,
+    /// A true-or-false value.
     Boolean,
+    /// A selected user, also used for member arguments.
     User,
+    /// A selected channel.
     Channel,
+    /// A selected guild role.
     Role,
+    /// An uploaded attachment resolved from the interaction payload.
     Attachment,
 }
 
@@ -32,12 +40,19 @@ enum StaticChoice {
 /// A parameter generated from a `#[slash]` signature.
 #[derive(Clone, Debug)]
 pub struct SlashParameter {
+    /// Option name registered with Discord, including any parameter rename.
     pub name: String,
+    /// Description shown beside the option in Discord.
     pub description: String,
+    /// Discord option kind inferred from the Rust argument type.
     pub kind: SlashOptionKind,
+    /// Whether Discord requires the option to be supplied.
     pub required: bool,
+    /// Inclusive numeric minimum or minimum string length, according to the option kind.
     pub min: Option<f64>,
+    /// Inclusive numeric maximum or maximum string length, according to the option kind.
     pub max: Option<f64>,
+    /// Optional provider for suggestions while the user types.
     pub autocomplete: Option<super::autocomplete::AutocompleteProvider>,
     /// Localized names by locale (e.g. `("vi", "ten")`), from
     /// `#[param(name_localizations = "...")]`.
@@ -83,10 +98,12 @@ impl SlashParameter {
             .push((locale.into(), description.into()));
         self
     }
+    /// Set the inclusive numeric minimum or minimum Unicode string length.
     pub fn min(mut self, value: f64) -> Self {
         self.min = Some(value);
         self
     }
+    /// Set the inclusive numeric maximum or maximum Unicode string length.
     pub fn max(mut self, value: f64) -> Self {
         self.max = Some(value);
         self
@@ -190,18 +207,21 @@ impl SlashParameter {
                 StaticChoice::String(label, value, locales) if locales.is_empty() => {
                     option.add_string_choice(label, value)
                 }
-                StaticChoice::String(label, value, locales) => option
-                    .add_string_choice_localized(label, value, locales.iter().cloned()),
+                StaticChoice::String(label, value, locales) => {
+                    option.add_string_choice_localized(label, value, locales.iter().cloned())
+                }
                 StaticChoice::Integer(label, value, locales) if locales.is_empty() => {
                     option.add_int_choice(label, *value)
                 }
-                StaticChoice::Integer(label, value, locales) => option
-                    .add_int_choice_localized(label, *value, locales.iter().cloned()),
+                StaticChoice::Integer(label, value, locales) => {
+                    option.add_int_choice_localized(label, *value, locales.iter().cloned())
+                }
                 StaticChoice::Number(label, value, locales) if locales.is_empty() => {
                     option.add_number_choice(label, *value)
                 }
-                StaticChoice::Number(label, value, locales) => option
-                    .add_number_choice_localized(label, *value, locales.iter().cloned()),
+                StaticChoice::Number(label, value, locales) => {
+                    option.add_number_choice_localized(label, *value, locales.iter().cloned())
+                }
             };
         }
         option
@@ -222,9 +242,15 @@ impl SlashParameter {
         };
         if !self.choices.is_empty()
             && !self.choices.iter().any(|choice| match (choice, value) {
-                (StaticChoice::String(_, expected, ..), Value::String(actual)) => expected == actual,
-                (StaticChoice::Integer(_, expected, ..), Value::Integer(actual)) => i64::from(*expected) == *actual,
-                (StaticChoice::Number(_, expected, ..), Value::Number(actual)) => expected == actual,
+                (StaticChoice::String(_, expected, ..), Value::String(actual)) => {
+                    expected == actual
+                }
+                (StaticChoice::Integer(_, expected, ..), Value::Integer(actual)) => {
+                    i64::from(*expected) == *actual
+                }
+                (StaticChoice::Number(_, expected, ..), Value::Number(actual)) => {
+                    expected == actual
+                }
                 _ => false,
             })
         {
@@ -273,8 +299,11 @@ fn required<'a>(data: &'a CommandData, name: &str) -> Result<&'a Value> {
 
 /// Types accepted in slash signatures. Extraction uses only the interaction payload.
 pub trait SlashArgument: Sized {
+    /// Discord option kind used to register this argument type.
     const KIND: SlashOptionKind;
+    /// Whether the argument is required; optional argument implementations set this to false.
     const REQUIRED: bool = true;
+    /// Extract a named argument from the interaction, returning an error for invalid or missing data.
     fn extract(ctx: &Context, name: &str) -> Result<Self>;
 }
 
@@ -337,7 +366,10 @@ impl FromPayload for Attachment {
         let Value::Attachment(id) = required(data, name)? else {
             return Err(invalid(name, "expected Attachment"));
         };
-        data.resolved.attachments.get(id).cloned()
+        data.resolved
+            .attachments
+            .get(id)
+            .cloned()
             .ok_or_else(|| invalid(name, "Attachment missing from resolved data"))
     }
 }
@@ -458,22 +490,44 @@ mod tests {
                 "id":"42", "filename":"résumé.txt", "url":"https://example.com/file",
                 "proxy_url":"https://example.com/proxy", "size":123, "content_type":"text/plain"
             }}}
-        })).unwrap();
+        }))
+        .unwrap();
         let attachment = Attachment::parse(&data, None, "file").unwrap();
         assert_eq!(attachment.id.get(), 42);
         assert_eq!(attachment.filename, "résumé.txt");
         assert_eq!(attachment.url, "https://example.com/file");
         assert_eq!(attachment.size, 123);
         assert_eq!(attachment.content_type.as_deref(), Some("text/plain"));
-        assert!(extract_optional(&data, "file", || Attachment::parse(&data, None, "file")).unwrap().is_some());
-        data.resolved.attachments.values_mut().next().unwrap().content_type = None;
-        assert!(Attachment::parse(&data, None, "file").unwrap().content_type.is_none());
+        assert!(
+            extract_optional(&data, "file", || Attachment::parse(&data, None, "file"))
+                .unwrap()
+                .is_some()
+        );
+        data.resolved
+            .attachments
+            .values_mut()
+            .next()
+            .unwrap()
+            .content_type = None;
+        assert!(Attachment::parse(&data, None, "file")
+            .unwrap()
+            .content_type
+            .is_none());
         data.resolved.attachments.clear();
-        assert!(Attachment::parse(&data, None, "file").unwrap_err().to_string().contains("resolved"));
-        assert!(extract_optional(&data, "file", || Attachment::parse(&data, None, "file")).is_err());
+        assert!(Attachment::parse(&data, None, "file")
+            .unwrap_err()
+            .to_string()
+            .contains("resolved"));
+        assert!(
+            extract_optional(&data, "file", || Attachment::parse(&data, None, "file")).is_err()
+        );
         data.options.clear();
         assert!(Attachment::parse(&data, None, "file").is_err());
-        assert!(extract_optional(&data, "file", || Attachment::parse(&data, None, "file")).unwrap().is_none());
+        assert!(
+            extract_optional(&data, "file", || Attachment::parse(&data, None, "file"))
+                .unwrap()
+                .is_none()
+        );
         let wrong = payload(json!([{"name":"file", "type":3, "value":"42"}]));
         assert!(Attachment::parse(&wrong, None, "file").is_err());
         let duplicate = payload(json!([
@@ -481,7 +535,9 @@ mod tests {
             {"name":"file", "type":11, "value":"42"}
         ]));
         assert!(Attachment::parse(&duplicate, None, "file").is_err());
-        let wire = to_value(SlashParameter::new::<Option<Attachment>>("file", "Upload").create_option()).unwrap();
+        let wire =
+            to_value(SlashParameter::new::<Option<Attachment>>("file", "Upload").create_option())
+                .unwrap();
         assert_eq!(wire["type"], 11);
         assert_eq!(wire["required"], false);
     }
@@ -489,37 +545,66 @@ mod tests {
     #[test]
     fn static_choices_keep_wire_types_and_reject_unregistered_values() {
         let text = SlashParameter::new::<String>("text", "Text")
-            .string_choice("Nhãn", "a").string_choice("b", "b");
+            .string_choice("Nhãn", "a")
+            .string_choice("b", "b");
         let integer = SlashParameter::new::<i64>("count", "Count")
-            .int_choice("Min", i32::MIN).int_choice("Max", i32::MAX);
-        let number = SlashParameter::new::<f64>("ratio", "Ratio")
-            .number_choice("Quarter", -1.25);
+            .int_choice("Min", i32::MIN)
+            .int_choice("Max", i32::MAX);
+        let number = SlashParameter::new::<f64>("ratio", "Ratio").number_choice("Quarter", -1.25);
         let command = crate::app_commands::SlashCommand::builder(
-            "demo", "Demo", std::sync::Arc::new(|_| Box::pin(async { Ok(()) })),
+            "demo",
+            "Demo",
+            std::sync::Arc::new(|_| Box::pin(async { Ok(()) })),
         )
         .option(text.clone())
         .option(integer.clone())
         .option(number.clone())
         .option(SlashParameter::new::<Option<Attachment>>("file", "File"))
-        .option(SlashParameter::new::<Option<f64>>("ratio-auto", "Ratio autocomplete")
-            .autocomplete(std::sync::Arc::new(|_, _| Box::pin(async { Ok(Vec::new()) }))))
+        .option(
+            SlashParameter::new::<Option<f64>>("ratio-auto", "Ratio autocomplete").autocomplete(
+                std::sync::Arc::new(|_, _| Box::pin(async { Ok(Vec::new()) })),
+            ),
+        )
         .build();
         let wire = to_value(command.create_command()).unwrap();
         let options = wire["options"].as_array().unwrap();
-        assert_eq!(options[0]["choices"], json!([{"name":"Nhãn", "value":"a"}, {"name":"b", "value":"b"}]));
-        assert_eq!(options[1]["choices"][0]["value"].as_i64(), Some(i64::from(i32::MIN)));
-        assert_eq!(options[1]["choices"][1]["value"].as_i64(), Some(i64::from(i32::MAX)));
+        assert_eq!(
+            options[0]["choices"],
+            json!([{"name":"Nhãn", "value":"a"}, {"name":"b", "value":"b"}])
+        );
+        assert_eq!(
+            options[1]["choices"][0]["value"].as_i64(),
+            Some(i64::from(i32::MIN))
+        );
+        assert_eq!(
+            options[1]["choices"][1]["value"].as_i64(),
+            Some(i64::from(i32::MAX))
+        );
         assert_eq!(options[2]["choices"][0]["value"], -1.25);
         assert_eq!(options[3]["type"], 11);
         assert_eq!(options[4]["type"], 10);
         assert_eq!(options[4]["autocomplete"], true);
         for (parameter, valid, invalid) in [
-            (text, json!({"name":"text", "type":3, "value":"a"}), json!({"name":"text", "type":3, "value":"c"})),
-            (integer, json!({"name":"count", "type":4, "value":2147483647}), json!({"name":"count", "type":4, "value":2147483648_i64})),
-            (number, json!({"name":"ratio", "type":10, "value":-1.25}), json!({"name":"ratio", "type":10, "value":-1.5})),
+            (
+                text,
+                json!({"name":"text", "type":3, "value":"a"}),
+                json!({"name":"text", "type":3, "value":"c"}),
+            ),
+            (
+                integer,
+                json!({"name":"count", "type":4, "value":2147483647}),
+                json!({"name":"count", "type":4, "value":2147483648_i64}),
+            ),
+            (
+                number,
+                json!({"name":"ratio", "type":10, "value":-1.25}),
+                json!({"name":"ratio", "type":10, "value":-1.5}),
+            ),
         ] {
             assert!(parameter.validate_bounds(&payload(json!([valid]))).is_ok());
-            assert!(parameter.validate_bounds(&payload(json!([invalid]))).is_err());
+            assert!(parameter
+                .validate_bounds(&payload(json!([invalid])))
+                .is_err());
         }
     }
 

@@ -2,6 +2,8 @@
 
 Tài liệu này mô tả **mã hiện có**, không coi các API dự kiến trong thiết kế là tính năng đã hoàn thành. Ví dụ biên dịch và bài kiểm tra đăng ký không cần token nằm ở `discord/examples/full_bot.rs`. Chưa kiểm chứng live với Discord.
 
+Các ví dụ dùng chung `use discord::prelude::*;`. Hàm helper minh hoạ code setup hoặc handler, không tự được gọi. Bot chạy hoàn chỉnh nằm trong `discord/examples/`.
+
 ## 1. Khởi tạo, prefix, help và guild sync
 
 ```rust
@@ -38,6 +40,8 @@ Macro sinh **constructor**: `ping()` trả về một `Command`; không tự đ�
 ## 2. Prefix command và converter
 
 ```rust
+use std::sync::Arc;
+
 #[command(aliases = ["sum", "+"], error = argument_error)]
 async fn add(ctx: Context, a: i64, b: i64) -> Result<()> {
     let sum = a.checked_add(b).ok_or_else(|| Error::other("Tổng quá lớn"))?;
@@ -85,7 +89,7 @@ Message link nhận host chính xác `discord.com`, `discordapp.com`, `canary.di
 
 Demo full_bot: `!tools convert-values #FF0000 1h30m <:wave:ID> MESSAGE_ID` và `!tools entities "Display Name" general Moderators`; thay ID bằng entity thật. Hai command chỉ prefix, không tăng application command count của dcr/test.
 
-**Giới hạn còn lại:** chưa có User entity converter theo tên. Với type riêng, implement `discord::ext::commands::Converter`; không có blanket implementation cho mọi `FromStr`.
+**Tra User:** converter prefix `User` hỗ trợ ID, mention và username/global display name chính xác; xem “GroupCog và converter bổ sung” về giới hạn cache/REST. Với type riêng, implement `discord::ext::commands::Converter`; không có blanket implementation cho mọi `FromStr`.
 
 ## 3. Slash và hybrid
 
@@ -157,7 +161,7 @@ async fn echo(
 - Cùng hỗ trợ metadata/extraction trong slash độc lập, nhánh slash của hybrid và method cog. Nhánh prefix hybrid vẫn dùng converter prefix hiện tại (vì thế chỉ dùng các kiểu có converter prefix ở nhánh đó). Từ Phần 12 mục 15, hai nhánh đã đăng ký qua Bot dùng chung bucket cooldown.
 - Choices tĩnh: `#[param(choices = ["a", "b"])]` cho `String`, hoặc `#[param(choices = [("Nhãn", "value")])]`, `[("Hai", 2i64)]`, `[("Một phần tư", 0.25f64)]` cho `String`/`i64`/`f64`. Chỉ literal (không hằng/biểu thức), đúng kiểu tham số, 1..=25 entries; nhãn và chuỗi giá trị dài 1..=100 ký tự. Số thực phải hữu hạn trong ±2^53. Với `f64`, viết `2.0`, không viết `2`. Không trộn choices và autocomplete trên cùng tham số, kể cả khi hai attribute đặt ngược thứ tự. Sai metadata báo lỗi macro; sync gửi choices đúng kiểu, dispatcher cũng từ chối giá trị ngoài danh sách.
 - **Giới hạn có chủ đích:** choices tĩnh Integer chỉ nhận `i32::MIN..=i32::MAX` vì Serenity 0.12 nhận `i32` trong `CreateCommandOption::add_int_choice`. Macro từ chối ngoài khoảng, không ép/truncate `i64`. Tham số `i64`, min/max và autocomplete Integer vẫn giữ khoảng Discord ±2^53. API metadata thủ công có `string_choice`, `int_choice(i32)`, `number_choice`; như builder hiện tại, người dùng phải tự giữ đúng kiểu/giới hạn và không kết hợp autocomplete.
-- Xem mục 4 cho slash group và mục 11 cho context menu và autocomplete. `#[derive(Choices)]` dành cho prefix, không nhầm với choices tĩnh ở trên. Demo `/echo` trong `full_bot.rs` dùng cả Attachment, choices và autocomplete f64 trên cùng lệnh; `/echo` của `dcr/test` thêm `file: Option<Attachment>`, giữ 10 application command và 9 prefix command. Đã kiểm chứng compile/unit/payload, chưa test Discord live.
+- Xem mục 4 cho slash group và mục 11 cho context menu và autocomplete. `#[derive(Choices)]` dành cho prefix, không nhầm với choices tĩnh ở trên. Demo `/echo` trong `full_bot.rs` dùng cả Attachment, choices và autocomplete f64 trên cùng lệnh; `/echo` của `dcr/test` thêm `file: Option<Attachment>`, nằm trong setup đăng ký đầy đủ hiện tại. Setup hiện có 17 application roots; xem mục sharding về cấu hình. Đã kiểm chứng compile/unit/payload, chưa test Discord live.
 
 ## 4. Nhóm lệnh
 
@@ -282,7 +286,7 @@ return an error. Use `app_commands_mut().add_group_command(...)` to register
 a cog-owned slash child under an existing group without claiming the group.
 
 
-Không cần `Clone` trên cog có `AtomicUsize`: macro giữ state bằng `Arc<Self>`. Cog hooks gắn vào cả prefix, slash và hai nhánh hybrid. Listener được đăng ký riêng, không thay listener khác. `remove_cog` hiện chưa thực hiện đầy đủ việc tháo tất cả lệnh/listener đã đăng ký; không xem là hot-reload extension.
+Không cần `Clone` trên cog có `AtomicUsize`: macro giữ state bằng `Arc<Self>`. Cog hooks gắn vào cả prefix, slash và hai nhánh hybrid. Listener được đăng ký riêng, không thay listener khác. `remove_cog` tháo lệnh/listener thuộc cog sau khi hook unload thành công; đây chưa phải hot-reload extension.
 
 ## 7. Error handler
 
@@ -459,13 +463,17 @@ Framework bỏ lựa chọn sai kiểu, vượt giới hạn hoặc trùng giá 
 Dùng `#[r#loop(seconds = 60)]`, `#[r#loop(minutes = 5)]` hoặc `#[r#loop(hours = 1)]` trên `async fn` nhận một `Arc<BotState>` và trả `Result<()>`. Vì `loop` là từ khóa Rust, tên macro phải viết raw identifier `r#loop`; chỉ chọn đúng một đơn vị và giá trị phải là literal số dương hữu hạn.
 
 ```rust
+use std::sync::Arc;
+
 #[r#loop(minutes = 5)]
-async fn reminder(state: Arc<BotState>) -> Result<()> {
-    // dùng state.http hoặc state.cache
+async fn reminder(_state: Arc<BotState>) -> Result<()> {
     Ok(())
 }
 
-bot.add_task(reminder()?)?;
+fn register_tasks(bot: &mut Bot) -> Result<()> {
+    bot.add_task(reminder()?)?;
+    Ok(())
+}
 ```
 
 Task bắt đầu một lần sau `Ready`, không nhân đôi khi reconnect. Interval
@@ -493,13 +501,16 @@ hoàn thành sẽ giữ task ở trạng thái đang chạy.
 không fetch metadata hay xác thực token qua mạng:
 
 ```rust
-let hook = Webhook::from_url(&secret_url)?
-    .username("Notifier")
-    .avatar_url("https://example.com/avatar.png");
-// Hoặc: Webhook::from_id_token(123456789_u64, secret_token)?;
-let message = hook.send("Hello").await?;
-hook.edit(message.id, Embed::new().title("Updated")).await?;
-hook.delete(message.id).await?;
+async fn webhook_example(secret_url: &str) -> Result<()> {
+    let hook = Webhook::from_url(secret_url)?
+        .username("Notifier")
+        .avatar_url("https://example.com/avatar.png");
+    // Hoặc: Webhook::from_id_token(123456789_u64, secret_token)?;
+    let message = hook.send("Hello").await?;
+    hook.edit(message.id, Embed::new().title("Updated")).await?;
+    hook.delete(message.id).await?;
+    Ok(())
+}
 ```
 
 `send` nhận cùng `IntoSend` như Context (`&str`, `String`, `Embed`) và trả
@@ -525,11 +536,14 @@ Demo `moderation_example` trong full_bot chỉ compile, không là command/khôn
 chạy; demo còn kiểm tra invoker trước bất kỳ tác vụ nào.
 
 ```rust
-// Chỉ gọi sau khi đã kiểm tra quyền invoker trong command của bạn.
-ctx.timeout_member(user_id, Duration::from_secs(60)).await?;
-ctx.remove_timeout(user_id).await?;
-let deleted = ctx.purge(25).await?;
-let thread = ctx.create_thread("Discussion").await?;
+async fn moderation_example(ctx: Context, user_id: UserId) -> Result<()> {
+    // Chỉ gọi sau khi đã kiểm tra quyền invoker trong command của bạn.
+    ctx.timeout_member(user_id, Duration::from_secs(60)).await?;
+    ctx.remove_timeout(user_id).await?;
+    let deleted = ctx.purge(25).await?;
+    let thread = ctx.create_thread("Discussion").await?;
+    Ok(())
+}
 ```
 
 - `timeout_member(UserId, Duration) -> Result<()>`: duration dương, tối đa đúng
@@ -594,7 +608,7 @@ Voice dùng Songbird **0.6.1** và Symphonia cho file cục bộ. Đặt `DISCOR
 
 `#[event]` và `#[listener]` nhận `on_voice_state_update(ctx: EventContext, old: Option<VoiceState>, new: VoiceState)` với `VoiceState` từ `discord::model`. `old` có thể thiếu vì cache; `new.channel_id == None` khi rời kênh. Bot test chờ 30 giây khi chỉ còn bot trong kênh, hủy nếu người dùng quay lại, và không tự rời nếu chưa phân loại được người trong kênh. `VoiceCall::from_event(&ctx, guild_id).await` lấy call có sẵn cho listener mà không join. **Chưa test live Discord.**
 
-## 13. Kiểm chứng không token
+## 14. Kiểm chứng không token
 
 Từ root workspace:
 
@@ -616,8 +630,11 @@ Có thể đặt `DISCORD_GUILD_ID` để sync vào server dev. Test kiểm tra 
 ## Presence
 
 ```rust
-use discord::prelude::*;
-let bot = Bot::new("!").activity(Activity::listening("!help")).status(Status::Online);
+fn presence_bot() -> Bot {
+    Bot::new("!")
+        .activity(Activity::listening("!help"))
+        .status(Status::Online)
+}
 ```
 
 Trong command, gọi `ctx.set_activity(Activity::playing("Demo"))?`,
@@ -667,12 +684,12 @@ Discord yêu cầu sharding khi bot đạt khoảng 2.500 guild; số shard th�
 khuyến nghị `/gateway/bot`, giới hạn session/IDENTIFY và cấu hình ứng dụng.
 
 ```rust
-use discord::prelude::*;
-
-let single = Bot::new("!");
-let auto = Bot::new("!").sharding(true);          // Discord khuyến nghị bao nhiêu, chạy bấy nhiêu
-let all = Bot::new("!").shard_count(8);           // một process chạy cả 8 shard
-let cluster = Bot::new("!").shard_count(8).shard_id(3); // chỉ shard 3 trong tổng 8
+fn sharding_examples() {
+    let single = Bot::new("!");
+    let auto = Bot::new("!").sharding(true);          // Discord khuyến nghị bao nhiêu, chạy bấy nhiêu
+    let all = Bot::new("!").shard_count(8);           // một process chạy cả 8 shard
+    let cluster = Bot::new("!").shard_count(8).shard_id(3); // chỉ shard 3 trong tổng 8
+}
 ```
 
 `Bot::builder()` / `BotBuilder` và low-level `ClientBuilder` cũng hỗ trợ ba builder này.
@@ -699,8 +716,8 @@ inspection low-level dùng được khi client không đang bị mượn bởi f
 
 ### Một process, nhiều shard
 
-- Application command sync chạy **tối đa một lần mỗi lần run** qua atomic gate ở Ready;
-  không phải một lần mỗi shard. Lỗi sync vẫn cần xem log; không tự retry ở Ready tiếp theo.
+- Sau một lần sync application commands thành công, các Ready sau bỏ qua sync trong run đó.
+  Lần sync lỗi được thử lại ở Ready tiếp theo; xem log nếu tiếp tục lỗi. Framework không cung cấp khoá sync phân tán. Các Ready chạy đồng thời vẫn có thể bắt đầu sync trùng trước khi một lần hoàn tất thành công.
 - Task loops dùng chung tín hiệu run và chỉ tự start một lần dù nhiều Ready đến đồng thời.
 - Presence cấu hình trên builder được đưa vào IDENTIFY của **mọi shard**. Thay đổi qua
   `Context` lúc chạy chỉ gửi tới shard của sự kiện, không broadcast toàn bộ bot.
@@ -724,7 +741,7 @@ ví dụ process A chạy `.shard_count(2).shard_id(0)`, process B chạy
 của mình; cache, view state, cooldown, waiter và queue không được chia sẻ giữa process.
 Muốn chia sẻ, ứng dụng tự dùng database/cache/message bus bên ngoài.
 
-Sync chỉ được chặn trùng **trong một run/process**, không phải khoá phân tán toàn cluster.
+Cờ sync thành công chỉ thuộc **một run/process**, không phải khoá phân tán toàn cluster.
 Các process phải dùng cùng command definitions/scope hoặc phối hợp deployment bên ngoài;
 framework không cung cấp distributed command-sync leader hay điều phối IDENTIFY liên máy.
 Voice chỉ điều khiển được guild thuộc shard mà process thực sự sở hữu.
@@ -736,18 +753,19 @@ Voice chỉ điều khiển được guild thuộc shard mà process thực sự
 DISCORD_SHARD_MODE=auto cargo run -p discord --example full_bot
 # all cố định 8; cluster cố định total=8, id=3 (minh hoạ, cần các process còn lại).
 
-# Bot riêng: mặc định 1 shard và 10 application commands.
+# Bot riêng: mặc định 1 shard và 17 application roots.
 cd dcr/test
+# Đặt GUILD_ID là server thử để sync chỉ vào guild đó.
 DEMO_SHARDS=2 cargo run --locked
-# Tuỳ chọn bật thêm 5 application probes, không cần cho kiểm tra sharding:
-DEMO_SHARDS=2 DEMO_DIAGNOSTICS=1 cargo run --locked
 ```
 
-`DEMO_SHARDS` phải là số nguyên dương u32; không đặt thì hành vi cũ. Không cần sửa `.env`.
-Các lệnh prefix chẩn đoán vẫn có sẵn; `DEMO_DIAGNOSTICS=1` bật thêm các slash probes/menu
-của đợt trước và nâng tổng application commands từ 10 lên 15.
-Xem checklist sharding ở cuối `FIXES.md`. Compile/unit tests không chứng minh kết nối,
-IDENTIFY/presence, sync, reconnect, voice hoặc shutdown đã chạy thành công trên Discord thật.
+`DEMO_SHARDS` phải là số nguyên dương u32; không đặt dùng một shard. Setup `dcr/test`
+hiện đăng ký 17 application roots (13 slash độc lập, 2 slash group, 2 context menu).
+Bot này đọc `GUILD_ID` để sync vào guild; `full_bot` đọc `DISCORD_GUILD_ID`.
+Switch `DEMO_DIAGNOSTICS` cũ không còn trong source demo; các registration trên
+luôn được thêm. `DEMO_UNLOAD_MODERATION=1` tháo cog Moderation trước startup,
+kể cả slash command của cog. Xem checklist live trong `FIXES.md`; compile/unit
+không chứng minh kết nối, quyền, UI, voice hoặc shutdown Discord thật.
 
 ## Quản trị guild
 
@@ -760,14 +778,17 @@ MANAGE_CHANNELS / MANAGE_GUILD).
 ### Roles (quyền bot cần: MANAGE_ROLES)
 
 ```rust
-let role = ctx.create_role(
-    RoleOptions::new().name("Moderator").color(Color::GREEN).hoist(true),
-).await?;
-ctx.edit_role(role.id, RoleOptions::new().mentionable(true)).await?;
-ctx.add_role(user_id, role.id).await?;
-ctx.remove_role(user_id, role.id).await?;
-ctx.set_role_position(role.id, 3).await?; // trả về danh sách role đã sắp xếp lại
-ctx.delete_role(role.id).await?;
+async fn role_example(ctx: Context, user_id: UserId) -> Result<()> {
+    let role = ctx.create_role(
+        RoleOptions::new().name("Moderator").color(Color::GREEN).hoist(true),
+    ).await?;
+    ctx.edit_role(role.id, RoleOptions::new().mentionable(true)).await?;
+    ctx.add_role(user_id, role.id).await?;
+    ctx.remove_role(user_id, role.id).await?;
+    ctx.set_role_position(role.id, 3).await?; // trả về danh sách role đã sắp xếp lại
+    ctx.delete_role(role.id).await?;
+    Ok(())
+}
 ```
 
 `RoleOptions` mọi trường đều tuỳ chọn; khi tạo, `name` là bắt buộc
@@ -777,18 +798,21 @@ ctx.delete_role(role.id).await?;
 ### Channels và categories (MANAGE_CHANNELS)
 
 ```rust
-let category = ctx.create_category("Khu vực mới", ChannelOptions::new()).await?;
-let channel = ctx.create_text_channel(
-    "thong-bao",
-    ChannelOptions::new().topic("Nơi đăng thông báo").category_id(category.id),
-).await?;
-let voice = ctx.create_voice_channel(
-    "Phòng họp",
-    ChannelOptions::new().bitrate(64000).user_limit(10),
-).await?;
-ctx.edit_channel(channel.id, EditChannelOptions::new().category(None)).await?; // đưa ra khỏi category
-ctx.delete_channel(channel.id).await?;
-ctx.delete_category(category.id).await?;
+async fn channel_example(ctx: Context) -> Result<()> {
+    let category = ctx.create_category("Khu vực mới", ChannelOptions::new()).await?;
+    let channel = ctx.create_text_channel(
+        "thong-bao",
+        ChannelOptions::new().topic("Nơi đăng thông báo").category_id(category.id),
+    ).await?;
+    let voice = ctx.create_voice_channel(
+        "Phòng họp",
+        ChannelOptions::new().bitrate(64000).user_limit(10),
+    ).await?;
+    ctx.edit_channel(channel.id, EditChannelOptions::new().category(None)).await?; // đưa ra khỏi category
+    ctx.delete_channel(channel.id).await?;
+    ctx.delete_category(category.id).await?;
+    Ok(())
+}
 ```
 
 - `ChannelOptions`: `topic` (≤ 1024 ký tự), `nsfw`, `slowmode_seconds`
@@ -801,23 +825,30 @@ ctx.delete_category(category.id).await?;
 - Category chính là một channel. **Xoá category không xoá các kênh bên
   trong** — chúng thành kênh không thuộc category nào (hành vi của
   Discord). Di chuyển kênh vào/ra category đi qua
-  `EditChannelOptions::category(...)`: `Some(id)` đưa vào, `Some(None)`
-  đưa ra, không đặt thì giữ nguyên. `edit_category`/`delete_category`
+  `EditChannelOptions::category(...)`: `Some(id)` đưa vào, `None`
+  đưa ra, không gọi setter thì giữ nguyên. Field `category` lưu hai lớp Option. `edit_category`/`delete_category`
   là cùng thao tác với bản channel, đặt tên cho rõ ý.
 
 ### AutoMod (MANAGE_GUILD)
 
 ```rust
-let rule = ctx.create_automod_rule(
-    AutoModRuleBuilder::keyword("Chặn spam", vec!["spam".into(), "scam*".into()])
-        .allow_list(vec!["scamper".into()])
-        .action(AutoModAction::BlockMessage { custom_message: Some("Đừng spam.".into()) })
-        .action(AutoModAction::SendAlert(channel_id))
-        .action(AutoModAction::Timeout(Duration::from_secs(600))),
-).await?;
-let rules = ctx.list_automod_rules().await?;
-ctx.edit_automod_rule(rule.id, builder_moi).await?;
-ctx.delete_automod_rule(rule.id).await?;
+async fn automod_example(
+    ctx: Context,
+    channel_id: ChannelId,
+    builder_moi: AutoModRuleBuilder,
+) -> Result<()> {
+    let rule = ctx.create_automod_rule(
+        AutoModRuleBuilder::keyword("Chặn spam", vec!["spam".into(), "scam*".into()])
+            .allow_list(vec!["scamper".into()])
+            .action(AutoModAction::BlockMessage { custom_message: Some("Đừng spam.".into()) })
+            .action(AutoModAction::SendAlert(channel_id))
+            .action(AutoModAction::Timeout(Duration::from_secs(600))),
+    ).await?;
+    let rules = ctx.list_automod_rules().await?;
+    ctx.edit_automod_rule(rule.id, builder_moi).await?;
+    ctx.delete_automod_rule(rule.id).await?;
+    Ok(())
+}
 ```
 
 - Trigger hỗ trợ: `Keyword` (danh sách từ khoá + allow list) và
@@ -834,6 +865,8 @@ ctx.delete_automod_rule(rule.id).await?;
   AUTO_MODERATION_CONFIGURATION / AUTO_MODERATION_EXECUTION).
 
 ## Sự kiện gateway
+
+Framework chuyển tiếp **78 gateway events plus a raw-event hook**.
 
 Ngoài các sự kiện cơ bản (`on_ready`, `on_message`, reaction,
 member, role, thread, voice state, automod), framework chuyển tiếp
@@ -917,7 +950,10 @@ invoker, bot thiếu quyền → lỗi `BotMissingPermission`):
 async fn hello(ctx: Context,
     #[param(describe = "Who", description_localizations = "vi=Người được chào",
             choices = ["world", "team"])]
-    who: String) -> Result<()> { /* ... */ }
+    who: String) -> Result<()> {
+    ctx.send(format!("Hello, {who}!")).await?;
+    Ok(())
+}
 ```
 
 Áp dụng được cho `#[slash]`, `#[hybrid]`, lệnh trong cog,
@@ -929,12 +965,27 @@ async fn hello(ctx: Context,
 
 ```rust
 enum Fruit { Apple, Banana }
-impl std::str::FromStr for Fruit { /* "apple" → Apple, "banana" → Banana */ }
+
+impl std::str::FromStr for Fruit {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "apple" => Ok(Self::Apple),
+            "banana" => Ok(Self::Banana),
+            _ => Err("expected apple or banana"),
+        }
+    }
+}
 
 #[slash(description = "Pick a fruit")]
 async fn choose(ctx: Context,
     #[param(choices = [("Apple", "apple"), ("Banana", "banana")])]
-    fruit: Fruit) -> Result<()> { /* fruit là Fruit thật */ }
+    fruit: Fruit) -> Result<()> {
+    let name = match fruit { Fruit::Apple => "apple", Fruit::Banana => "banana" };
+    ctx.send(format!("You picked {name}.")).await?;
+    Ok(())
+}
 ```
 
 Discord hiển thị danh sách lựa chọn như choices thường; giá trị
@@ -946,8 +997,14 @@ tham số, cú pháp `"locale:Nhãn=Text; ..."` (nhãn phải khớp một
 choice đã khai):
 
 ```rust
-#[param(choices = [("Apple", "apple"), ("Banana", "banana")],
-        choice_localizations = "vi:Apple=Táo; vi:Banana=Chuối")]
+#[slash(description = "Pick a fruit with localized choice labels")]
+async fn localized_fruit(ctx: Context,
+    #[param(choices = [("Apple", "apple"), ("Banana", "banana")],
+            choice_localizations = "vi:Apple=Táo; vi:Banana=Chuối")]
+    fruit: String) -> Result<()> {
+    ctx.send(format!("You picked {fruit}.")).await?;
+    Ok(())
+}
 ```
 
 Áp dụng cho cả ba loại choices (String/i32/f64). Mọi chuỗi
@@ -963,13 +1020,15 @@ localization không chứa được `;`.
 vẫn giữ nguyên nếu bật):
 
 ```rust
-let mut bot = Bot::new("!").dynamic_prefix(|message| async move {
-    if message.guild_id.map(|g| g.get()) == Some(123) {
-        vec!["?".to_string()]          // guild này chỉ dùng "?"
-    } else {
-        vec!["!".to_string(), "~".to_string()]
-    }
-});
+fn dynamic_bot() -> Bot {
+    Bot::new("!").dynamic_prefix(|message| async move {
+        if message.guild_id.map(|g| g.get()) == Some(123) {
+            vec!["?".to_string()]
+        } else {
+            vec!["!".to_string(), "~".to_string()]
+        }
+    })
+}
 ```
 
 Closure tự giữ state của nó (ví dụ map prefix theo guild); trả
@@ -979,8 +1038,19 @@ danh sách rỗng để tắt lệnh prefix cho tin nhắn đó.
 builder `.max_concurrency(...)`:
 
 ```rust
-#[command(name = "slow", max_concurrency = 1)]            // 1 lần / user, vượt là lỗi
-#[slash(max_concurrency = 1, per = "global", wait = true)] // 1 lần toàn cục, xếp hàng chờ
+#[command(name = "slow", max_concurrency = 1)]
+async fn slow_prefix(ctx: Context) -> Result<()> {
+    ctx.send("Working...").await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    Ok(())
+}
+
+#[slash(name = "slow", max_concurrency = 1, per = "global", wait = true)]
+async fn slow_slash(ctx: Context) -> Result<()> {
+    ctx.send("Working...").await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    Ok(())
+}
 ```
 
 `per` nhận `"user"` (mặc định), `"guild"` (DM thì tính theo user),

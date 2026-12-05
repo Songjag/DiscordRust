@@ -19,8 +19,7 @@ use serenity::model::guild::automod::{Action, EventType, KeywordPresetType, Trig
 
 use crate::error::{ApiError, CheckError, Error, Result};
 use crate::model::{
-    AutoModRule, ChannelId, Color, GuildChannel, GuildId, Permissions, Role, RoleId, RuleId,
-    UserId,
+    AutoModRule, ChannelId, Color, GuildChannel, GuildId, Permissions, Role, RoleId, RuleId, UserId,
 };
 
 use super::context::Context;
@@ -65,38 +64,49 @@ fn validate_name(kind: &str, name: &str) -> Result<()> {
 /// `create_role` additionally requires `name` to be set.
 #[derive(Clone, Debug, Default)]
 pub struct RoleOptions {
+    /// Role name; required when creating a role and otherwise left unchanged when absent.
     pub name: Option<String>,
+    /// Display color to assign to the role.
     pub color: Option<Color>,
+    /// Guild permissions granted by the role.
     pub permissions: Option<Permissions>,
+    /// Whether members with this role appear separately in the member list.
     pub hoist: Option<bool>,
+    /// Whether everyone may mention this role.
     pub mentionable: Option<bool>,
 }
 
 impl RoleOptions {
+    /// Create options that leave all role properties unspecified.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set the role name, which must contain 1–100 characters.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
+    /// Set the role's display color.
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
         self
     }
 
+    /// Set the permissions granted by the role.
     pub fn permissions(mut self, permissions: Permissions) -> Self {
         self.permissions = Some(permissions);
         self
     }
 
+    /// Choose whether to display role members separately.
     pub fn hoist(mut self, hoist: bool) -> Self {
         self.hoist = Some(hoist);
         self
     }
 
+    /// Choose whether everyone may mention the role.
     pub fn mentionable(mut self, mentionable: bool) -> Self {
         self.mentionable = Some(mentionable);
         self
@@ -136,7 +146,9 @@ impl RoleOptions {
 /// Who a [`ChannelOverwrite`] applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverwriteTarget {
+    /// Apply the overwrite to every member holding this role.
     Role(RoleId),
+    /// Apply the overwrite to one member.
     Member(UserId),
 }
 
@@ -144,12 +156,16 @@ pub enum OverwriteTarget {
 /// for the bits set in each, following Discord's overwrite rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChannelOverwrite {
+    /// Role or member affected by this overwrite.
     pub target: OverwriteTarget,
+    /// Permission bits explicitly granted by this overwrite.
     pub allow: Permissions,
+    /// Permission bits explicitly denied by this overwrite.
     pub deny: Permissions,
 }
 
 impl ChannelOverwrite {
+    /// Create a permission overwrite for a role.
     pub fn role(role_id: RoleId, allow: Permissions, deny: Permissions) -> Self {
         Self {
             target: OverwriteTarget::Role(role_id),
@@ -158,6 +174,7 @@ impl ChannelOverwrite {
         }
     }
 
+    /// Create a permission overwrite for an individual member.
     pub fn member(user_id: UserId, allow: Permissions, deny: Permissions) -> Self {
         Self {
             target: OverwriteTarget::Member(user_id),
@@ -182,59 +199,73 @@ impl ChannelOverwrite {
 /// Options for creating a text/voice channel or a category.
 #[derive(Clone, Debug, Default)]
 pub struct ChannelOptions {
+    /// Topic for a text channel, limited to 1024 characters.
     pub topic: Option<String>,
+    /// Whether the channel is marked age-restricted.
     pub nsfw: Option<bool>,
     /// Slowmode in seconds, 0..=21600.
     pub slowmode_seconds: Option<u16>,
+    /// Parent category for the new channel.
     pub category_id: Option<ChannelId>,
+    /// Requested channel position within the guild.
     pub position: Option<u16>,
     /// Voice only.
     pub bitrate: Option<u32>,
     /// Voice only.
     pub user_limit: Option<u32>,
+    /// Permission overwrites to apply to the new channel.
     pub overwrites: Vec<ChannelOverwrite>,
 }
 
 impl ChannelOptions {
+    /// Create channel options with Discord's default settings.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set a text channel's topic, limited to 1024 characters.
     pub fn topic(mut self, topic: impl Into<String>) -> Self {
         self.topic = Some(topic.into());
         self
     }
 
+    /// Choose whether to mark the channel age-restricted.
     pub fn nsfw(mut self, nsfw: bool) -> Self {
         self.nsfw = Some(nsfw);
         self
     }
 
+    /// Set the per-user message delay, from 0 through 21600 seconds.
     pub fn slowmode_seconds(mut self, seconds: u16) -> Self {
         self.slowmode_seconds = Some(seconds);
         self
     }
 
+    /// Place the channel in the given category.
     pub fn category_id(mut self, category_id: ChannelId) -> Self {
         self.category_id = Some(category_id);
         self
     }
 
+    /// Set the channel's requested position in the guild.
     pub fn position(mut self, position: u16) -> Self {
         self.position = Some(position);
         self
     }
 
+    /// Set a voice channel's bitrate in bits per second.
     pub fn bitrate(mut self, bitrate: u32) -> Self {
         self.bitrate = Some(bitrate);
         self
     }
 
+    /// Set a voice channel's member limit; zero means unlimited.
     pub fn user_limit(mut self, user_limit: u32) -> Self {
         self.user_limit = Some(user_limit);
         self
     }
 
+    /// Replace the permission overwrites used when creating the channel.
     pub fn overwrites(mut self, overwrites: Vec<ChannelOverwrite>) -> Self {
         self.overwrites = overwrites;
         self
@@ -283,8 +314,12 @@ impl ChannelOptions {
             builder = builder.user_limit(user_limit);
         }
         if !self.overwrites.is_empty() {
-            builder = builder
-                .permissions(self.overwrites.iter().copied().map(ChannelOverwrite::to_serenity));
+            builder = builder.permissions(
+                self.overwrites
+                    .iter()
+                    .copied()
+                    .map(ChannelOverwrite::to_serenity),
+            );
         }
         builder
     }
@@ -296,62 +331,81 @@ impl ChannelOptions {
 /// `Some(Some(id))` moves it into that category.
 #[derive(Clone, Debug, Default)]
 pub struct EditChannelOptions {
+    /// Replacement channel name; absent leaves the name unchanged.
     pub name: Option<String>,
+    /// Replacement text-channel topic, limited to 1024 characters.
     pub topic: Option<String>,
+    /// Whether to mark the channel age-restricted.
     pub nsfw: Option<bool>,
+    /// Replacement per-user message delay, from 0 through 21600 seconds.
     pub slowmode_seconds: Option<u16>,
+    /// Category change: absent keeps it, `Some(None)` removes it, and `Some(Some(id))` sets it.
     pub category: Option<Option<ChannelId>>,
+    /// Replacement position within the guild.
     pub position: Option<u16>,
+    /// Replacement voice bitrate in bits per second.
     pub bitrate: Option<u32>,
+    /// Replacement voice member limit; zero means unlimited.
     pub user_limit: Option<u32>,
+    /// Replacement permission overwrites; absent preserves the existing list.
     pub overwrites: Option<Vec<ChannelOverwrite>>,
 }
 
 impl EditChannelOptions {
+    /// Create an edit that leaves every channel property unchanged.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set the replacement name, which must contain 1–100 characters.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
+    /// Set the replacement text-channel topic, limited to 1024 characters.
     pub fn topic(mut self, topic: impl Into<String>) -> Self {
         self.topic = Some(topic.into());
         self
     }
 
+    /// Choose whether to mark the channel age-restricted.
     pub fn nsfw(mut self, nsfw: bool) -> Self {
         self.nsfw = Some(nsfw);
         self
     }
 
+    /// Set the replacement per-user message delay, from 0 through 21600 seconds.
     pub fn slowmode_seconds(mut self, seconds: u16) -> Self {
         self.slowmode_seconds = Some(seconds);
         self
     }
 
+    /// Move the channel into a category, or out of its category with `None`.
     pub fn category(mut self, category: Option<ChannelId>) -> Self {
         self.category = Some(category);
         self
     }
 
+    /// Set the replacement position within the guild.
     pub fn position(mut self, position: u16) -> Self {
         self.position = Some(position);
         self
     }
 
+    /// Set the replacement voice bitrate in bits per second.
     pub fn bitrate(mut self, bitrate: u32) -> Self {
         self.bitrate = Some(bitrate);
         self
     }
 
+    /// Set the replacement voice member limit; zero means unlimited.
     pub fn user_limit(mut self, user_limit: u32) -> Self {
         self.user_limit = Some(user_limit);
         self
     }
 
+    /// Replace the channel's permission overwrite list.
     pub fn overwrites(mut self, overwrites: Vec<ChannelOverwrite>) -> Self {
         self.overwrites = Some(overwrites);
         self
@@ -406,8 +460,12 @@ impl EditChannelOptions {
             builder = builder.user_limit(user_limit);
         }
         if let Some(overwrites) = &self.overwrites {
-            builder = builder
-                .permissions(overwrites.iter().copied().map(ChannelOverwrite::to_serenity));
+            builder = builder.permissions(
+                overwrites
+                    .iter()
+                    .copied()
+                    .map(ChannelOverwrite::to_serenity),
+            );
         }
         builder
     }
@@ -422,12 +480,16 @@ pub enum AutoModTrigger {
     /// Block messages containing any of `keywords` (Discord matches
     /// substrings and `*` wildcards), unless they match `allow_list`.
     Keyword {
+        /// Keyword patterns to block; the list must not be empty.
         keywords: Vec<String>,
+        /// Patterns exempted from the keyword filter.
         allow_list: Vec<String>,
     },
     /// Block messages matching Discord's built-in keyword presets.
     KeywordPreset {
+        /// Discord keyword presets to enable; the list must not be empty.
         presets: Vec<KeywordPresetType>,
+        /// Patterns exempted from the preset filter.
         allow_list: Vec<String>,
     },
 }
@@ -435,9 +497,9 @@ pub enum AutoModTrigger {
 impl AutoModTrigger {
     fn validate(&self) -> Result<()> {
         match self {
-            Self::Keyword { keywords, .. } if keywords.is_empty() => Err(Error::other(
-                "keyword trigger needs at least one keyword",
-            )),
+            Self::Keyword { keywords, .. } if keywords.is_empty() => {
+                Err(Error::other("keyword trigger needs at least one keyword"))
+            }
             Self::KeywordPreset { presets, .. } if presets.is_empty() => Err(Error::other(
                 "keyword preset trigger needs at least one preset",
             )),
@@ -470,7 +532,10 @@ impl AutoModTrigger {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AutoModAction {
     /// Block the message; `custom_message` is shown to the author.
-    BlockMessage { custom_message: Option<String> },
+    BlockMessage {
+        /// Explanation shown to the author when their message is blocked.
+        custom_message: Option<String>,
+    },
     /// Post an alert in this channel.
     SendAlert(ChannelId),
     /// Timeout the author for this long (positive, at most 28 days).
@@ -481,11 +546,9 @@ impl AutoModAction {
     fn validate(&self) -> Result<()> {
         const MAX_TIMEOUT: Duration = Duration::from_secs(28 * 24 * 60 * 60);
         match self {
-            Self::Timeout(duration) if duration.is_zero() || *duration > MAX_TIMEOUT => {
-                Err(Error::other(
-                    "automod timeout must be positive and at most 28 days",
-                ))
-            }
+            Self::Timeout(duration) if duration.is_zero() || *duration > MAX_TIMEOUT => Err(
+                Error::other("automod timeout must be positive and at most 28 days"),
+            ),
             _ => Ok(()),
         }
     }
@@ -504,15 +567,22 @@ impl AutoModAction {
 /// Builder for an AutoMod rule (framework-owned; see [`Context::create_automod_rule`]).
 #[derive(Clone, Debug)]
 pub struct AutoModRuleBuilder {
+    /// Rule name, containing 1–100 characters.
     pub name: String,
+    /// Keyword filter that triggers this rule.
     pub trigger: AutoModTrigger,
+    /// Actions taken on a match; at least one is required.
     pub actions: Vec<AutoModAction>,
+    /// Whether Discord enforces the rule.
     pub enabled: bool,
+    /// Roles whose members are exempt from this rule.
     pub exempt_role_ids: Vec<RoleId>,
+    /// Channels exempt from this rule.
     pub exempt_channel_ids: Vec<ChannelId>,
 }
 
 impl AutoModRuleBuilder {
+    /// Create an enabled keyword rule; add at least one action before submitting it.
     pub fn keyword(name: impl Into<String>, keywords: Vec<String>) -> Self {
         Self {
             name: name.into(),
@@ -527,6 +597,7 @@ impl AutoModRuleBuilder {
         }
     }
 
+    /// Create an enabled preset rule; add at least one action before submitting it.
     pub fn keyword_preset(name: impl Into<String>, presets: Vec<KeywordPresetType>) -> Self {
         Self {
             name: name.into(),
@@ -541,29 +612,38 @@ impl AutoModRuleBuilder {
         }
     }
 
+    /// Append an action to execute when the rule matches.
     pub fn action(mut self, action: AutoModAction) -> Self {
         self.actions.push(action);
         self
     }
 
+    /// Replace the patterns exempted from the rule's keyword filter.
     pub fn allow_list(mut self, allow_list: Vec<String>) -> Self {
         match &mut self.trigger {
-            AutoModTrigger::Keyword { allow_list: list, .. }
-            | AutoModTrigger::KeywordPreset { allow_list: list, .. } => *list = allow_list,
+            AutoModTrigger::Keyword {
+                allow_list: list, ..
+            }
+            | AutoModTrigger::KeywordPreset {
+                allow_list: list, ..
+            } => *list = allow_list,
         }
         self
     }
 
+    /// Choose whether Discord enforces the rule.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
+    /// Replace the roles exempted from the rule.
     pub fn exempt_roles(mut self, role_ids: Vec<RoleId>) -> Self {
         self.exempt_role_ids = role_ids;
         self
     }
 
+    /// Replace the channels exempted from the rule.
     pub fn exempt_channels(mut self, channel_ids: Vec<ChannelId>) -> Self {
         self.exempt_channel_ids = channel_ids;
         self
@@ -586,7 +666,12 @@ impl AutoModRuleBuilder {
             .name(self.name.clone())
             .event_type(EventType::MessageSend)
             .trigger(self.trigger.to_serenity())
-            .actions(self.actions.iter().map(AutoModAction::to_serenity).collect())
+            .actions(
+                self.actions
+                    .iter()
+                    .map(AutoModAction::to_serenity)
+                    .collect(),
+            )
             .enabled(self.enabled)
             .exempt_roles(self.exempt_role_ids.iter().copied())
             .exempt_channels(self.exempt_channel_ids.iter().copied())
@@ -673,8 +758,12 @@ impl Context {
         name: impl Into<String>,
         options: ChannelOptions,
     ) -> Result<GuildChannel> {
-        self.create_channel_kind(name.into(), serenity::model::channel::ChannelType::Text, options)
-            .await
+        self.create_channel_kind(
+            name.into(),
+            serenity::model::channel::ChannelType::Text,
+            options,
+        )
+        .await
     }
 
     /// Create a voice channel in the invocation's guild.
@@ -823,7 +912,10 @@ mod tests {
     fn role_name_validation() {
         assert!(RoleOptions::new().validate(true).is_err());
         assert!(RoleOptions::new().name("").validate(true).is_err());
-        assert!(RoleOptions::new().name("x".repeat(101)).validate(true).is_err());
+        assert!(RoleOptions::new()
+            .name("x".repeat(101))
+            .validate(true)
+            .is_err());
         assert!(RoleOptions::new().name("Moderator").validate(true).is_ok());
         // Editing does not require a name.
         assert!(RoleOptions::new().validate(false).is_ok());
@@ -871,7 +963,10 @@ mod tests {
             Permissions::VIEW_CHANNEL,
         )
         .to_serenity();
-        assert_eq!(member.kind, PermissionOverwriteType::Member(UserId::new(20)));
+        assert_eq!(
+            member.kind,
+            PermissionOverwriteType::Member(UserId::new(20))
+        );
         assert_eq!(member.allow, Permissions::SEND_MESSAGES);
         assert_eq!(member.deny, Permissions::VIEW_CHANNEL);
     }
@@ -884,8 +979,11 @@ mod tests {
             });
         assert!(empty_keywords.validate().is_err());
 
-        let empty_presets = AutoModRuleBuilder::keyword_preset("rule", vec![])
-            .action(AutoModAction::BlockMessage { custom_message: None });
+        let empty_presets = AutoModRuleBuilder::keyword_preset("rule", vec![]).action(
+            AutoModAction::BlockMessage {
+                custom_message: None,
+            },
+        );
         assert!(empty_presets.validate().is_err());
 
         let no_actions = AutoModRuleBuilder::keyword("rule", vec!["spam".into()]);
@@ -895,12 +993,16 @@ mod tests {
             .action(AutoModAction::Timeout(Duration::ZERO));
         assert!(zero_timeout.validate().is_err());
 
-        let huge_timeout = AutoModRuleBuilder::keyword("rule", vec!["spam".into()])
-            .action(AutoModAction::Timeout(Duration::from_secs(29 * 24 * 60 * 60)));
+        let huge_timeout = AutoModRuleBuilder::keyword("rule", vec!["spam".into()]).action(
+            AutoModAction::Timeout(Duration::from_secs(29 * 24 * 60 * 60)),
+        );
         assert!(huge_timeout.validate().is_err());
 
-        let long_name = AutoModRuleBuilder::keyword("x".repeat(101), vec!["spam".into()])
-            .action(AutoModAction::BlockMessage { custom_message: None });
+        let long_name = AutoModRuleBuilder::keyword("x".repeat(101), vec!["spam".into()]).action(
+            AutoModAction::BlockMessage {
+                custom_message: None,
+            },
+        );
         assert!(long_name.validate().is_err());
 
         let ok = AutoModRuleBuilder::keyword("rule", vec!["spam".into()])
@@ -933,7 +1035,11 @@ mod tests {
             other => panic!("expected keyword trigger, got {other:?}"),
         }
 
-        let actions: Vec<Action> = builder.actions.iter().map(AutoModAction::to_serenity).collect();
+        let actions: Vec<Action> = builder
+            .actions
+            .iter()
+            .map(AutoModAction::to_serenity)
+            .collect();
         assert!(matches!(
             &actions[0],
             Action::BlockMessage { custom_message: Some(m) } if m == "be nice"

@@ -19,6 +19,7 @@ pub struct AppCommandContext {
 }
 
 impl AppCommandContext {
+    /// Wrap an application-command interaction with the shared framework state.
     pub fn new(interaction: AppCommandInteraction, state: Arc<BotState>) -> Self {
         Self { interaction, state }
     }

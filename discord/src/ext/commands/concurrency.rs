@@ -163,7 +163,12 @@ impl ConcurrencyLimiter {
             .clone()
     }
 
-    fn guard(&self, spec: &MaxConcurrency, key: u64, permit: OwnedSemaphorePermit) -> ConcurrencyPermit {
+    fn guard(
+        &self,
+        spec: &MaxConcurrency,
+        key: u64,
+        permit: OwnedSemaphorePermit,
+    ) -> ConcurrencyPermit {
         ConcurrencyPermit {
             permit,
             table: Arc::clone(&self.semaphores),
@@ -224,16 +229,10 @@ impl ConcurrencyLimiter {
 /// one semaphore table, so the limit applies across prefix and slash
 /// invocations combined.
 #[derive(Default)]
-pub(crate) struct HybridLimiters(
-    Mutex<HashMap<&'static str, std::sync::Weak<SemaphoreTable>>>,
-);
+pub(crate) struct HybridLimiters(Mutex<HashMap<&'static str, std::sync::Weak<SemaphoreTable>>>);
 
 impl HybridLimiters {
-    pub(crate) fn share(
-        &self,
-        spec: &Option<MaxConcurrency>,
-        limiter: &mut ConcurrencyLimiter,
-    ) {
+    pub(crate) fn share(&self, spec: &Option<MaxConcurrency>, limiter: &mut ConcurrencyLimiter) {
         let Some(key) = spec.and_then(|spec| spec.hybrid_key) else {
             return;
         };
@@ -263,7 +262,10 @@ mod tests {
         let limiter = ConcurrencyLimiter::default();
         let spec = MaxConcurrency::new(1);
         let (author, guild, channel) = ids();
-        let _permit = limiter.acquire(&spec, author, guild, channel).await.unwrap();
+        let _permit = limiter
+            .acquire(&spec, author, guild, channel)
+            .await
+            .unwrap();
         let error = limiter
             .acquire(&spec, author, guild, channel)
             .await
@@ -284,7 +286,10 @@ mod tests {
         let limiter = ConcurrencyLimiter::default();
         let spec = MaxConcurrency::new(1).wait(true);
         let (author, guild, channel) = ids();
-        let permit = limiter.acquire(&spec, author, guild, channel).await.unwrap();
+        let permit = limiter
+            .acquire(&spec, author, guild, channel)
+            .await
+            .unwrap();
         let waiting = {
             let limiter = limiter.clone();
             tokio::spawn(async move { limiter.acquire(&spec, author, guild, channel).await })
@@ -301,7 +306,10 @@ mod tests {
         let spec = MaxConcurrency::new(1);
         let (author, guild, channel) = ids();
         {
-            let _permit = limiter.acquire(&spec, author, guild, channel).await.unwrap();
+            let _permit = limiter
+                .acquire(&spec, author, guild, channel)
+                .await
+                .unwrap();
             assert_eq!(limiter.semaphores.lock().unwrap().len(), 1);
         }
         // Last permit dropped with the bucket full again: entry removed.
@@ -319,9 +327,15 @@ mod tests {
         pool.share(&Some(spec), &mut prefix_limiter);
         pool.share(&Some(spec), &mut slash_limiter);
         let (author, guild, channel) = ids();
-        let _permit = prefix_limiter.acquire(&spec, author, guild, channel).await.unwrap();
+        let _permit = prefix_limiter
+            .acquire(&spec, author, guild, channel)
+            .await
+            .unwrap();
         // The other half sees the same bucket and fails fast.
-        assert!(slash_limiter.acquire(&spec, author, guild, channel).await.is_err());
+        assert!(slash_limiter
+            .acquire(&spec, author, guild, channel)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

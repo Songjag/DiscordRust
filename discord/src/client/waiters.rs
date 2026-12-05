@@ -110,7 +110,6 @@ impl<T> Drop for Registration<'_, T> {
 }
 
 #[cfg(test)]
-#[allow(missing_docs)]
 mod tests {
     use super::*;
     #[tokio::test]

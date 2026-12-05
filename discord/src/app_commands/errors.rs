@@ -7,19 +7,31 @@ use thiserror::Error;
 pub enum AppCommandError {
     /// A command with this name already exists in the tree.
     #[error("duplicate application command: '{name}'")]
-    DuplicateCommand { name: String },
+    DuplicateCommand {
+        /// Name that conflicts with an existing registration.
+        name: String,
+    },
 
     /// A command was not found in the tree.
     #[error("application command not found: '{name}'")]
-    NotFound { name: String },
+    NotFound {
+        /// Name that could not be found in the registry.
+        name: String,
+    },
 
     /// The Discord API rejected the command tree sync.
     #[error("command tree sync failed: {reason}")]
-    SyncFailed { reason: String },
+    SyncFailed {
+        /// Explanation of the command-sync failure.
+        reason: String,
+    },
 
     /// An autocomplete handler returned too many choices.
     #[error("autocomplete returned {count} choices (max 25)")]
-    TooManyChoices { count: usize },
+    TooManyChoices {
+        /// Number of choices returned by the provider.
+        count: usize,
+    },
 }
 
 /// Convenience alias.

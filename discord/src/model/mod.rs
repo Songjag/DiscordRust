@@ -17,6 +17,9 @@ pub use serenity::model::guild::automod::{
 };
 
 // ── Gateway events & related models (đợt mở rộng sự kiện) ────────────────────
+pub use serenity::gateway::ShardStageUpdateEvent;
+pub use serenity::model::application::CommandPermissions;
+pub use serenity::model::channel::StageInstance;
 pub use serenity::model::event::Event as GatewayEvent;
 pub use serenity::model::event::{
     ChannelPinsUpdateEvent, GuildMembersChunkEvent, GuildScheduledEventUserAddEvent,
@@ -25,9 +28,6 @@ pub use serenity::model::event::{
     SoundboardSoundUpdateEvent, SoundboardSoundsEvent, SoundboardSoundsUpdateEvent,
     ThreadListSyncEvent, ThreadMembersUpdateEvent, TypingStartEvent, VoiceServerUpdateEvent,
 };
-pub use serenity::gateway::ShardStageUpdateEvent;
-pub use serenity::model::application::CommandPermissions;
-pub use serenity::model::channel::StageInstance;
 pub use serenity::model::gateway::Presence;
 pub use serenity::model::guild::audit_log::AuditLogEntry;
 pub use serenity::model::guild::Integration;
@@ -37,11 +37,11 @@ pub use serenity::model::sticker::Sticker;
 pub use serenity::model::user::CurrentUser;
 
 // ── Context helper đợt 2 (audit/invite/soundboard/bulk ban/typing) ──────────
+pub use serenity::http::Typing;
 pub use serenity::model::guild::audit_log::Action as AuditLogAction;
 pub use serenity::model::guild::BulkBanResponse;
 pub use serenity::model::invite::{Invite, RichInvite};
 pub use serenity::model::soundboard::Soundboard;
-pub use serenity::http::Typing;
 
 // ── User / member ─────────────────────────────────────────────────────────────
 pub use serenity::model::guild::{Member, PartialMember, Role};
@@ -112,26 +112,31 @@ impl Embed {
         Self::default()
     }
 
+    /// Set the embed title.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self
     }
 
+    /// Set the link opened when the embed title is clicked.
     pub fn title_url(mut self, url: impl Into<String>) -> Self {
         self.title_url = Some(url.into());
         self
     }
 
+    /// Set the embed's main description text.
     pub fn description(mut self, desc: impl Into<String>) -> Self {
         self.description = Some(desc.into());
         self
     }
 
+    /// Set the color of the embed's accent bar.
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color.0);
         self
     }
 
+    /// Append a named field, optionally displayed inline with adjacent fields.
     pub fn field(
         mut self,
         name: impl Into<String>,
@@ -142,21 +147,25 @@ impl Embed {
         self
     }
 
+    /// Set the footer text beneath the embed.
     pub fn footer(mut self, text: impl Into<String>) -> Self {
         self.footer = Some(text.into());
         self
     }
 
+    /// Set the thumbnail image URL.
     pub fn thumbnail(mut self, url: impl Into<String>) -> Self {
         self.thumbnail = Some(url.into());
         self
     }
 
+    /// Set the main image URL.
     pub fn image(mut self, url: impl Into<String>) -> Self {
         self.image = Some(url.into());
         self
     }
 
+    /// Set the displayed author name.
     pub fn author(mut self, name: impl Into<String>) -> Self {
         self.author = Some(name.into());
         self
@@ -218,18 +227,27 @@ impl Embed {
 pub struct Color(pub(crate) u32);
 
 impl Color {
+    /// Discord's blurple accent color (`#5865F2`).
     pub const BLURPLE: Color = Color(0x5865F2);
+    /// Green accent color (`#57F287`).
     pub const GREEN: Color = Color(0x57F287);
+    /// Red accent color (`#ED4245`).
     pub const RED: Color = Color(0xED4245);
+    /// Gold accent color (`#FEE75C`).
     pub const GOLD: Color = Color(0xFEE75C);
+    /// Dark grey accent color (`#4F545C`).
     pub const DARK_GREY: Color = Color(0x4F545C);
+    /// White (`#FFFFFF`).
     pub const WHITE: Color = Color(0xFFFFFF);
+    /// Black (`#000000`).
     pub const BLACK: Color = Color(0x000000);
 
+    /// Construct a color from its red, green, and blue byte components.
     pub fn rgb(r: u8, g: u8, b: u8) -> Self {
         Color((r as u32) << 16 | (g as u32) << 8 | b as u32)
     }
 
+    /// Wrap a packed `0xRRGGBB` color value without validating its range.
     pub fn from(hex: u32) -> Self {
         Color(hex)
     }

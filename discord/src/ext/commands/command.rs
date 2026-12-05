@@ -52,6 +52,7 @@ pub type CogErrorHandler =
 /// Used by the `#[command]` macro so users can write `ctx.send("...").await`
 /// as the last expression without `.map(|_| ())` or `Ok(())`.
 pub trait AutoResult {
+    /// Discard a successful callback value while preserving any error.
     fn auto_result(self) -> Result<()>;
 }
 
@@ -64,13 +65,21 @@ impl<T> AutoResult for Result<T, Error> {
 /// Metadata and callback for a prefix command.
 #[derive(Clone)]
 pub struct Command {
+    /// Primary name used to invoke the command.
     pub name: String,
+    /// Alternative invocation names registered alongside the primary name.
     pub aliases: Vec<String>,
+    /// Description displayed by the default help command.
     pub description: Option<String>,
+    /// Optional argument-usage text for help output.
     pub usage: Option<String>,
+    /// Whether the command is omitted from default help output.
     pub hidden: bool,
+    /// Whether the dispatcher permits invoking the command.
     pub enabled: bool,
+    /// Predicates that must succeed before the callback runs.
     pub checks: Vec<BoxedCheck>,
+    /// Optional rate limit consumed before the callback runs.
     pub cooldown: Option<Arc<Cooldown>>,
     /// Concurrent-invocation limit, from
     /// `#[command(max_concurrency = ...)]`.
@@ -91,6 +100,7 @@ pub struct Command {
 }
 
 impl Command {
+    /// Start building a command with its invocation name and callback.
     pub fn builder(name: impl Into<String>, callback: CommandCallback) -> CommandBuilder {
         CommandBuilder::new(name, callback)
     }
@@ -101,6 +111,7 @@ impl Command {
         CommandBuilder::prepared(name, prepare)
     }
 
+    /// Iterate over the primary name followed by all aliases.
     pub fn all_names(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.name.as_str()).chain(self.aliases.iter().map(String::as_str))
     }
@@ -122,6 +133,7 @@ impl Command {
         }
     }
 
+    /// Run checks, acquire a concurrency permit, convert arguments, consume cooldown, and call the handler.
     pub async fn invoke(&self, ctx: Context) -> Result<()> {
         for check in &self.checks {
             check.run(&ctx).await?;
@@ -158,6 +170,7 @@ impl std::fmt::Debug for Command {
 
 // ── Builder ───────────────────────────────────────────────────────────────────
 
+/// Fluent builder for a prefix command's metadata and callback.
 pub struct CommandBuilder {
     name: String,
     aliases: Vec<String>,
@@ -177,6 +190,7 @@ pub struct CommandBuilder {
 }
 
 impl CommandBuilder {
+    /// Create a command builder from its name and asynchronous callback.
     pub fn new(name: impl Into<String>, callback: CommandCallback) -> Self {
         Self::prepared(
             name,
@@ -210,36 +224,43 @@ impl CommandBuilder {
         }
     }
 
+    /// Append one alternative invocation name.
     pub fn alias(mut self, alias: impl Into<String>) -> Self {
         self.aliases.push(alias.into());
         self
     }
 
+    /// Append several alternative invocation names.
     pub fn aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.aliases.extend(aliases.into_iter().map(Into::into));
         self
     }
 
+    /// Set the description displayed in help output.
     pub fn description(mut self, desc: impl Into<String>) -> Self {
         self.description = Some(desc.into());
         self
     }
 
+    /// Set the argument-usage text displayed in help output.
     pub fn usage(mut self, usage: impl Into<String>) -> Self {
         self.usage = Some(usage.into());
         self
     }
 
+    /// Choose whether to omit the command from default help output.
     pub fn hidden(mut self, hidden: bool) -> Self {
         self.hidden = hidden;
         self
     }
 
+    /// Append a predicate that must succeed before invocation.
     pub fn check(mut self, check: BoxedCheck) -> Self {
         self.checks.push(check);
         self
     }
 
+    /// Set the rate limit consumed before the callback runs.
     pub fn cooldown(mut self, cooldown: Cooldown) -> Self {
         self.cooldown = Some(Arc::new(cooldown));
         self
@@ -284,6 +305,7 @@ impl CommandBuilder {
         self
     }
 
+    /// Finish building the command without registering it on a bot.
     pub fn build(self) -> Command {
         Command {
             name: self.name,

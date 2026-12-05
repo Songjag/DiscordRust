@@ -18,8 +18,8 @@ use serenity::builder::{
 use crate::error::{ApiError, CheckError, Error, Result};
 use crate::model::{
     AuditLogAction, AuditLogEntry, AuditLogEntryId, BulkBanResponse, ChannelId, EmojiId,
-    ForumTagId, GuildChannel, GuildId, Invite, Message, MessageId, RichInvite, SoundId,
-    Soundboard, StageInstance, Typing, UserId,
+    ForumTagId, GuildChannel, GuildId, Invite, Message, MessageId, RichInvite, SoundId, Soundboard,
+    StageInstance, Typing, UserId,
 };
 
 use super::context::Context;
@@ -71,6 +71,7 @@ pub struct AuditLogQuery {
 }
 
 impl AuditLogQuery {
+    /// Create an audit-log query using Discord's default filters.
     pub fn new() -> Self {
         Self::default()
     }
@@ -122,6 +123,7 @@ pub struct InviteOptions {
 }
 
 impl InviteOptions {
+    /// Create an invite using Discord's default expiry and membership settings.
     pub fn new() -> Self {
         Self::default()
     }
@@ -169,6 +171,7 @@ pub struct SoundboardOptions {
 }
 
 impl SoundboardOptions {
+    /// Create soundboard options using Discord's default volume and emoji.
     pub fn new() -> Self {
         Self::default()
     }
@@ -206,25 +209,30 @@ pub struct EditSoundboardOptions {
 }
 
 impl EditSoundboardOptions {
+    /// Create an edit that leaves every soundboard property unchanged.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set the replacement sound name, containing 1–100 characters.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
+    /// Set playback volume in the inclusive range 0.0–1.0.
     pub fn volume(mut self, volume: f64) -> Self {
         self.volume = Some(volume);
         self
     }
 
+    /// Set the Unicode emoji associated with the sound.
     pub fn emoji_name(mut self, name: impl Into<String>) -> Self {
         self.emoji_name = Some(name.into());
         self
     }
 
+    /// Set the custom emoji ID associated with the sound.
     pub fn emoji_id(mut self, emoji_id: EmojiId) -> Self {
         self.emoji_id = Some(emoji_id);
         self
@@ -279,6 +287,7 @@ pub struct ForumPostOptions {
 }
 
 impl ForumPostOptions {
+    /// Create forum-post options with a title and initial message content.
     pub fn new(name: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -364,7 +373,13 @@ impl Context {
         let guild = extras_guild(self)?;
         query.validate()?;
         let logs = guild
-            .audit_logs(&*self.http, query.action, query.user_id, query.before, query.limit)
+            .audit_logs(
+                &*self.http,
+                query.action,
+                query.user_id,
+                query.before,
+                query.limit,
+            )
             .await
             .map_err(|e| extras_error(e, "VIEW_AUDIT_LOG"))?;
         Ok(logs.entries)
@@ -467,8 +482,7 @@ impl Context {
                 "stage topic must be 1..=120 characters, got {len}"
             )));
         }
-        let builder =
-            CreateStageInstance::new(topic).send_start_notification(send_notification);
+        let builder = CreateStageInstance::new(topic).send_start_notification(send_notification);
         channel_id
             .create_stage_instance(self.extras_cache_http(), builder)
             .await

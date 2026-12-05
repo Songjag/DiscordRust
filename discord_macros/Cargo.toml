@@ -2,6 +2,14 @@
 name = "discord_macros"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.89"
+description = "Procedural macros for DiscordRust commands, cogs, events, views, and modals"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Songjag/DiscordRust"
+homepage = "https://weita.org"
+readme = "../README.md"
+keywords = ["discord", "macros", "bot", "commands"]
+categories = ["development-tools::procedural-macro-helpers"]
 
 [lib]
 proc-macro = true

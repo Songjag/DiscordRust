@@ -30,6 +30,7 @@ pub struct ViewControl {
 }
 
 impl ViewControl {
+    /// Create an active stop signal with no waiting tasks.
     pub fn new() -> Self {
         Self {
             stopped: AtomicBool::new(false),
@@ -43,6 +44,7 @@ impl ViewControl {
         self.notify.notify_waiters();
     }
 
+    /// Return whether the view has been stopped or timed out.
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
@@ -111,7 +113,9 @@ pub type ViewFactory = Arc<dyn Fn() -> Arc<Mutex<dyn InteractiveView>> + Send + 
 /// One live view, as stored in the view store.
 #[derive(Clone)]
 pub struct RegisteredView {
+    /// Shared mutable view state used to dispatch component interactions.
     pub view: Arc<Mutex<dyn InteractiveView>>,
+    /// Stop signal shared by the view handle and timeout task.
     pub control: Arc<ViewControl>,
 }
 
@@ -192,16 +196,21 @@ pub struct PendingModal {
 
 /// Pending modal submissions keyed by the modal's `custom_id`.
 pub struct ModalRegistration {
+    /// User permitted to submit this pending modal.
     pub user_id: crate::model::UserId,
+    /// Channel delivering the accepted submission to its waiting handler.
     pub sender: tokio::sync::oneshot::Sender<PendingModal>,
 }
 
+/// Shared pending-modal registrations keyed by their unique custom IDs.
 pub type ModalStore = Arc<RwLock<HashMap<String, ModalRegistration>>>;
 
 /// Shared UI registry. Clone this value, not the individual maps, into BotState.
 #[derive(Clone, Default)]
 pub struct UiRuntime {
+    /// Live views indexed by the message carrying their components.
     pub views: ViewStore,
+    /// Pending modal submissions indexed by their custom IDs.
     pub modals: ModalStore,
     persistent: Arc<RwLock<HashMap<String, ViewFactory>>>,
 }

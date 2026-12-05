@@ -13,6 +13,26 @@ use crate::ext::commands::context::Context;
 /// A loadable module that registers commands, listeners, and state into the bot.
 ///
 /// Analogous to `discord.ext.commands.Cog`.
+///
+/// ```no_run
+/// use discord::prelude::*;
+///
+/// struct Utility;
+/// #[cog]
+/// impl Utility {
+///     #[command]
+///     async fn ping(&self, ctx: Context) -> Result<()> {
+///         ctx.send("Pong from Utility!").await?;
+///         Ok(())
+///     }
+/// }
+///
+/// # async fn example() -> Result<()> {
+/// let mut bot = Bot::new("!");
+/// bot.add_cog(Utility).await?;
+/// # Ok(())
+/// # }
+/// ```
 #[async_trait::async_trait]
 pub trait Cog: Send + Sync + 'static {
     /// The cog's unique name (used by the registry).

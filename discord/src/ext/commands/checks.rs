@@ -104,18 +104,22 @@ impl Check for HasPermission {
 pub mod prelude {
     use super::*;
 
+    /// Create a check that permits only configured bot owners.
     pub fn owner_only() -> BoxedCheck {
         Arc::new(OwnerOnly)
     }
 
+    /// Create a check that requires a guild invocation.
     pub fn guild_only() -> BoxedCheck {
         Arc::new(GuildOnly)
     }
 
+    /// Create a check that requires a direct-message invocation.
     pub fn dm_only() -> BoxedCheck {
         Arc::new(DmOnly)
     }
 
+    /// Create a check that requires the caller's given channel permissions.
     pub fn has_permission(permissions: Permissions) -> BoxedCheck {
         Arc::new(HasPermission(permissions))
     }

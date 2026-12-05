@@ -2,6 +2,14 @@
 name = "discord"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.89"
+description = "An async Discord bot framework with prefix and slash commands, cogs, UI, and voice"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Songjag/DiscordRust"
+homepage = "https://weita.org"
+readme = "../README.md"
+keywords = ["discord", "bot", "framework", "async", "commands"]
+categories = ["api-bindings", "asynchronous"]
 
 [lib]
 name = "discord"
@@ -17,7 +25,7 @@ path = "examples/full_bot.rs"
 
 [dependencies]
 url = "2"
-discord_macros = { path = "../discord_macros" }
+discord_macros = { version = "0.1.0", path = "../discord_macros" }
 serenity = { version = "0.12.5", features = ["client", "gateway", "rustls_backend", "model", "cache"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time", "signal"] }
 async-trait = "0.1"

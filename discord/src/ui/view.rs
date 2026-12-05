@@ -34,6 +34,14 @@ use crate::ui::item::Item;
 /// A container for interactive message components.
 ///
 /// Analogous to `discord.ui.View`.
+///
+/// ```
+/// use discord::ui::{Button, View};
+///
+/// let mut view = View::new();
+/// view.add_item(Button::new("confirm").label("Confirm"));
+/// assert!(view.get_item("confirm").is_some());
+/// ```
 pub struct View {
     /// Items keyed by `custom_id`.
     items: HashMap<String, Arc<dyn Item>>,

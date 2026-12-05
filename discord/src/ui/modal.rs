@@ -67,6 +67,7 @@ impl From<TextInputStyle> for SerenityInputTextStyle {
 }
 
 impl TextInput {
+    /// Create a required, single-line input with its custom ID and label.
     pub fn new(custom_id: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
             custom_id: custom_id.into(),
@@ -80,21 +81,25 @@ impl TextInput {
         }
     }
 
+    /// Choose a single-line or paragraph input style.
     pub fn style(mut self, style: TextInputStyle) -> Self {
         self.style = style;
         self
     }
 
+    /// Set placeholder text shown while the input is empty.
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = Some(text.into());
         self
     }
 
+    /// Set the input's initial text value.
     pub fn value(mut self, value: impl Into<String>) -> Self {
         self.value = Some(value.into());
         self
     }
 
+    /// Choose whether the user must fill in this input.
     pub fn required(mut self, required: bool) -> Self {
         self.required = required;
         self

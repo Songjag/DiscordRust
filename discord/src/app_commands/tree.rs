@@ -44,6 +44,7 @@ fn duplicate(name: impl Into<String>) -> Error {
 }
 
 impl CommandTree {
+    /// Create an empty application-command registry.
     pub fn new() -> Self {
         Self::default()
     }
@@ -162,56 +163,90 @@ impl CommandTree {
         }
     }
 
+    /// Remove a standalone global slash command by name, leaving other scopes unchanged.
     pub fn remove_command(&mut self, name: &str) -> Option<SlashCommand> {
         self.global_commands.remove(name)
     }
+    /// Find a standalone global slash command by its registered name.
     pub fn get_command(&self, name: &str) -> Option<&SlashCommand> {
         self.global_commands.get(name)
     }
+    /// Find a standalone command in exactly this guild's scope, without global fallback.
     pub fn get_guild_command(&self, guild: GuildId, name: &str) -> Option<&SlashCommand> {
         self.guild_commands.get(&guild)?.get(name)
     }
+    /// Find a global slash-command group by name.
     pub fn get_group(&self, name: &str) -> Option<&SlashCommandGroup> {
         self.global_groups.get(name)
     }
+    /// Find a slash-command group in exactly this guild's scope, without global fallback.
     pub fn get_guild_group(&self, guild: GuildId, name: &str) -> Option<&SlashCommandGroup> {
         self.guild_groups.get(&guild)?.get(name)
     }
     pub(crate) fn command_infos(&self) -> Vec<crate::ext::commands::CommandInfo> {
         use crate::ext::commands::{CommandInfo, CommandKind};
         let mut infos = Vec::new();
-        for (scope, commands) in std::iter::once((None, &self.global_commands))
-            .chain(self.guild_commands.iter().map(|(guild, commands)| (Some(*guild), commands))) {
+        for (scope, commands) in std::iter::once((None, &self.global_commands)).chain(
+            self.guild_commands
+                .iter()
+                .map(|(guild, commands)| (Some(*guild), commands)),
+        ) {
             for cmd in commands.values() {
-                infos.push(CommandInfo { name: cmd.name.clone(), kind: CommandKind::Slash,
-                    description: Some(cmd.description.clone()), aliases: vec![], guild_id: scope });
+                infos.push(CommandInfo {
+                    name: cmd.name.clone(),
+                    kind: CommandKind::Slash,
+                    description: Some(cmd.description.clone()),
+                    aliases: vec![],
+                    guild_id: scope,
+                });
             }
         }
-        for (scope, groups) in std::iter::once((None, &self.global_groups))
-            .chain(self.guild_groups.iter().map(|(guild, groups)| (Some(*guild), groups))) {
+        for (scope, groups) in std::iter::once((None, &self.global_groups)).chain(
+            self.guild_groups
+                .iter()
+                .map(|(guild, groups)| (Some(*guild), groups)),
+        ) {
             for group in groups.values() {
-                infos.push(CommandInfo { name: group.name.clone(), kind: CommandKind::SlashGroup,
-                    description: Some(group.description.clone()), aliases: vec![], guild_id: scope });
+                infos.push(CommandInfo {
+                    name: group.name.clone(),
+                    kind: CommandKind::SlashGroup,
+                    description: Some(group.description.clone()),
+                    aliases: vec![],
+                    guild_id: scope,
+                });
                 for cmd in group.commands() {
-                    infos.push(CommandInfo { name: format!("{} {}", group.name, cmd.name), kind: CommandKind::Slash,
-                        description: Some(cmd.description.clone()), aliases: vec![], guild_id: scope });
+                    infos.push(CommandInfo {
+                        name: format!("{} {}", group.name, cmd.name),
+                        kind: CommandKind::Slash,
+                        description: Some(cmd.description.clone()),
+                        aliases: vec![],
+                        guild_id: scope,
+                    });
                 }
             }
         }
         for (scope, menus) in &self.menus {
             for menu in menus.values() {
-                infos.push(CommandInfo { name: menu.name.clone(), kind: match menu.kind {
-                    ContextMenuKind::User => CommandKind::UserContextMenu,
-                    ContextMenuKind::Message => CommandKind::MessageContextMenu,
-                }, description: None, aliases: vec![], guild_id: *scope });
+                infos.push(CommandInfo {
+                    name: menu.name.clone(),
+                    kind: match menu.kind {
+                        ContextMenuKind::User => CommandKind::UserContextMenu,
+                        ContextMenuKind::Message => CommandKind::MessageContextMenu,
+                    },
+                    description: None,
+                    aliases: vec![],
+                    guild_id: *scope,
+                });
             }
         }
         infos
     }
 
+    /// Iterate over standalone global slash commands in unspecified order.
     pub fn global_commands(&self) -> impl Iterator<Item = &SlashCommand> {
         self.global_commands.values()
     }
+    /// Iterate over global slash-command groups in unspecified order.
     pub fn global_groups(&self) -> impl Iterator<Item = &SlashCommandGroup> {
         self.global_groups.values()
     }
@@ -409,12 +444,9 @@ impl CommandTree {
         let empty: Vec<CreateCommand> = Vec::new();
         match scope {
             CommandScope::Global => {
-                serenity::model::application::Command::set_global_commands(
-                    http.serenity(),
-                    empty,
-                )
-                .await
-                .map_err(ApiError)?;
+                serenity::model::application::Command::set_global_commands(http.serenity(), empty)
+                    .await
+                    .map_err(ApiError)?;
             }
             CommandScope::Guild(guild) => {
                 guild
@@ -431,10 +463,7 @@ impl CommandTree {
     /// guild-sync setup, where stale registrations are exactly what
     /// needs removing. Guilds the bot merely sits in are NOT touched.
     /// Returns the scopes that were cleared.
-    pub async fn clear_all(
-        http: &Http,
-        guild_sync: Option<GuildId>,
-    ) -> Result<Vec<CommandScope>> {
+    pub async fn clear_all(http: &Http, guild_sync: Option<GuildId>) -> Result<Vec<CommandScope>> {
         let targets = clear_targets(guild_sync);
         for scope in &targets {
             Self::clear_commands(http, *scope).await?;
