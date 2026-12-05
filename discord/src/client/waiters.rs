@@ -1,3 +1,5 @@
+//! Internal waiters for event-driven commands.
+
 use crate::error::{Error, Result};
 use std::{
     collections::HashMap,
@@ -13,33 +15,16 @@ struct Entry<T> {
     tx: oneshot::Sender<T>,
     deadline: Option<tokio::time::Instant>,
 }
+
 struct Pending<T> {
     next: u64,
     entries: HashMap<u64, Entry<T>>,
 }
+
 pub(crate) struct Waiters<T>(Mutex<Pending<T>>);
-impl<T> Default for Waiters<T> {
-    fn default() -> Self {
-        Self(Mutex::new(Pending {
-            next: 0,
-            entries: HashMap::new(),
-        }))
-    }
-}
-impl<T> std::fmt::Debug for Waiters<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Waiters")
-            .field("pending", &self.0.lock().unwrap().entries.len())
-            .finish()
-    }
-}
-struct Registration<'a, T>(&'a Waiters<T>, u64);
-impl<T> Drop for Registration<'_, T> {
-    fn drop(&mut self) {
-        self.0 .0.lock().unwrap().entries.remove(&self.1);
-    }
-}
+
 impl<T: Clone> Waiters<T> {
+    /// Register a waiter that resolves when an event matching `check` arrives.
     // Registration happens synchronously so callers can subscribe before sending a prompt.
     pub(crate) fn wait(
         &self,
@@ -76,6 +61,7 @@ impl<T: Clone> Waiters<T> {
         }
     }
 
+    /// Dispatch an event to all matching waiters.
     pub(crate) fn dispatch(&self, event: &T) {
         let checks: Vec<_> = self
             .0
@@ -101,7 +87,30 @@ impl<T: Clone> Waiters<T> {
     }
 }
 
+impl<T> Default for Waiters<T> {
+    fn default() -> Self {
+        Self(Mutex::new(Pending {
+            next: 0,
+            entries: HashMap::new(),
+        }))
+    }
+}
+impl<T> std::fmt::Debug for Waiters<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Waiters")
+            .field("pending", &self.0.lock().unwrap().entries.len())
+            .finish()
+    }
+}
+struct Registration<'a, T>(&'a Waiters<T>, u64);
+impl<T> Drop for Registration<'_, T> {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().entries.remove(&self.1);
+    }
+}
+
 #[cfg(test)]
+#[allow(missing_docs)]
 mod tests {
     use super::*;
     #[tokio::test]
