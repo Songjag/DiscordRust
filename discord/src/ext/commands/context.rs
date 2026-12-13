@@ -153,6 +153,34 @@ fn validate_poll(question: &str, answers: &[String], duration: std::time::Durati
     Ok(())
 }
 
+fn validate_voter_limit(limit: u8) -> Result<()> {
+    if !(1..=100).contains(&limit) {
+        return Err(Error::other("poll voter page limit must be 1..=100"));
+    }
+    Ok(())
+}
+
+fn poll_builder(
+    question: String,
+    answers: Vec<String>,
+    duration: std::time::Duration,
+    multiple: bool,
+) -> Result<CreatePoll<serenity::builder::create_poll::Ready>> {
+    validate_poll(&question, &answers, duration)?;
+    let poll_answers = answers
+        .into_iter()
+        .map(|text| CreatePollAnswer::new().text(text))
+        .collect();
+    let mut poll = CreatePoll::new()
+        .question(question)
+        .answers(poll_answers)
+        .duration(duration);
+    if multiple {
+        poll = poll.allow_multiselect();
+    }
+    Ok(poll)
+}
+
 impl Context {
     pub(crate) fn new_prefix(
         message: Message,
@@ -513,26 +541,52 @@ impl Context {
             .map_err(api_err)
     }
 
-    /// Upload a local file using its basename.
+    /// Upload a local file using its basename, checking [`Self::attachment_size_limit`]
+    /// before reading its contents. Serenity's transport buffers accepted files.
     pub async fn send_file(&self, path: impl AsRef<std::path::Path>) -> Result<Message> {
         self.send_with_files("", [path]).await
     }
 
-    /// Read all files before sending a channel message or interaction response.
+    /// Per-file byte limit used by local upload checks. Interaction payloads take
+    /// priority; otherwise cached guild boost tiers use 50/100 MiB, with 20 MiB as
+    /// the default. Cache misses/experimental upload perks may yield a lower limit.
+    /// This is not an aggregate request-size or multipart-overhead guarantee.
+    pub fn attachment_size_limit(&self) -> u64 {
+        let tier = self
+            .guild_id()
+            .and_then(|id| self.cache.guild(id))
+            .map(|guild| guild.premium_tier);
+        super::uploads::upload_limit(
+            self.interaction
+                .as_ref()
+                .map(ContextInteraction::attachment_size_limit),
+            tier,
+        )
+    }
+
+    /// Check each local file's size before buffering it and sending a channel
+    /// message or interaction response. Only regular files are accepted; reads are
+    /// bounded if a file grows during upload preparation. All files must pass
+    /// before any message request. Discord still enforces aggregate request limits.
     pub async fn send_with_files(
         &self,
         content: impl Into<String>,
         paths: impl IntoIterator<Item = impl AsRef<std::path::Path>>,
     ) -> Result<Message> {
         let mut files = Vec::new();
+        let limit = self.attachment_size_limit();
         for path in paths {
             let path = path.as_ref();
-            files.push(CreateAttachment::path(path).await.map_err(|error| {
-                Error::other(format!(
-                    "cannot read attachment {}: {error}",
-                    path.display()
-                ))
-            })?);
+            files.push(
+                super::uploads::read_attachment(path, limit)
+                    .await
+                    .map_err(|error| {
+                        Error::other(format!(
+                            "cannot read attachment {}: {error}",
+                            path.display()
+                        ))
+                    })?,
+            );
         }
         let content = content.into();
         let content = (!content.is_empty()).then_some(content);
@@ -594,18 +648,7 @@ impl Context {
     ) -> Result<Message> {
         let question = question.into();
         let answers: Vec<String> = answers.into_iter().map(Into::into).collect();
-        validate_poll(&question, &answers, duration)?;
-        let poll_answers = answers
-            .into_iter()
-            .map(|text| CreatePollAnswer::new().text(text))
-            .collect();
-        let mut poll = CreatePoll::new()
-            .question(question)
-            .answers(poll_answers)
-            .duration(duration);
-        if multiple {
-            poll = poll.allow_multiselect();
-        }
+        let poll = poll_builder(question, answers, duration, multiple)?;
         if let Some(inter) = &self.interaction {
             return self
                 .interaction_reply(
@@ -639,6 +682,73 @@ impl Context {
             .end_poll(&self.http, message_id)
             .await
             .map_err(api_err)
+    }
+
+    /// Fetch a poll's current counts from a message in this channel.
+    /// Can read any author's poll the bot can access; see [`Self::poll_results_in`].
+    pub async fn poll_results(
+        &self,
+        message_id: crate::model::MessageId,
+    ) -> Result<crate::model::PollSnapshot> {
+        self.poll_results_in(self.channel_id(), message_id).await
+    }
+
+    /// Fetch counts in a specified readable channel. The bot needs VIEW_CHANNEL
+    /// and READ_MESSAGE_HISTORY, plus MESSAGE_CONTENT access to receive poll data.
+    /// Missing results remain unknown; only `is_finalized == Some(true)` marks an
+    /// accurate final tally. Authorize the invoker before disclosing other channels.
+    pub async fn poll_results_in(
+        &self,
+        channel: ChannelId,
+        message_id: crate::model::MessageId,
+    ) -> Result<crate::model::PollSnapshot> {
+        let message = self
+            .http
+            .get_message(channel, message_id)
+            .await
+            .map_err(|error| {
+                moderation_error(
+                    error,
+                    "VIEW_CHANNEL and READ_MESSAGE_HISTORY for poll results",
+                )
+            })?;
+        crate::model::PollSnapshot::from_message(&message)
+    }
+
+    /// List a page of voters for one answer in the current channel (1..=100).
+    /// Use an answer ID from the poll, and paginate with the last user ID.
+    pub async fn poll_voters(
+        &self,
+        message_id: crate::model::MessageId,
+        answer_id: crate::model::AnswerId,
+        limit: u8,
+        after: Option<UserId>,
+    ) -> Result<Vec<User>> {
+        self.poll_voters_in(self.channel_id(), message_id, answer_id, limit, after)
+            .await
+    }
+
+    /// List one answer's voters in an accessible channel. Discord decides access;
+    /// a forbidden response is a permission error, never an empty fabricated page.
+    /// Limit is 1..=100; `after` is a user ID cursor. Check the invoker separately.
+    pub async fn poll_voters_in(
+        &self,
+        channel: ChannelId,
+        message_id: crate::model::MessageId,
+        answer_id: crate::model::AnswerId,
+        limit: u8,
+        after: Option<UserId>,
+    ) -> Result<Vec<User>> {
+        validate_voter_limit(limit)?;
+        self.http
+            .get_poll_answer_voters(channel, message_id, answer_id, after, Some(limit))
+            .await
+            .map_err(|error| {
+                moderation_error(
+                    error,
+                    "VIEW_CHANNEL and READ_MESSAGE_HISTORY for poll voters",
+                )
+            })
     }
 
     /// Send an ephemeral message (only visible to the invoker).
@@ -682,6 +792,15 @@ impl Context {
     /// Respond in a view handler (ephemeral to the person who interacted).
     pub async fn respond(&self, content: impl Into<String>) -> Result<()> {
         self.send_ephemeral(content).await.map(|_| ())
+    }
+
+    /// Send text pages with buttons and normal view timeout/store cleanup.
+    pub async fn send_paginator(
+        &self,
+        paginator: crate::ui::Paginator,
+    ) -> Result<ViewHandle<crate::ui::Paginator>> {
+        let content = paginator.current_page().to_owned();
+        self.send_view(content, paginator).await
     }
 
     /// Send a message with an owned view, registering handlers and timeout cleanup.
@@ -979,6 +1098,89 @@ impl Context {
             .map_err(|e| moderation_error(e, "VIEW_CHANNEL for scheduled events"))
     }
 
+    /// Edit a future voice/external event in the current guild.
+    ///
+    /// Uses creation's name, description, venue and future-start validation.
+    /// `None` leaves the description unchanged. Discord enforces status changes
+    /// and ownership/permissions; authorize the invoker separately. A bot needs
+    /// CREATE_EVENTS for its own events or MANAGE_EVENTS for others' events.
+    pub async fn edit_scheduled_event(
+        &self,
+        id: crate::model::ScheduledEventId,
+        name: &str,
+        start_time: crate::model::Timestamp,
+        kind: crate::model::ScheduledEventKind,
+        description: Option<&str>,
+    ) -> Result<crate::model::ScheduledEvent> {
+        let guild = self
+            .guild_id()
+            .ok_or_else(|| Error::other("scheduled events require a guild context"))?;
+        let builder = crate::model::scheduled_event::event_edit_builder(
+            name,
+            start_time,
+            kind,
+            description,
+            crate::model::Timestamp::now(),
+        )?;
+        self.http
+            .edit_scheduled_event(guild, id, &builder, None)
+            .await
+            .map_err(|e| {
+                moderation_error(
+                    e,
+                    "CREATE_EVENTS or MANAGE_EVENTS for scheduled event editing",
+                )
+            })
+    }
+
+    /// List one page of interested users for a guild event, with member data when available.
+    ///
+    /// `limit` must be 1–100. Pass the last returned user's ID as `after` for the
+    /// next page. Discord controls visibility; this cannot subscribe users.
+    pub async fn scheduled_event_subscribers(
+        &self,
+        id: crate::model::ScheduledEventId,
+        limit: u8,
+        after: Option<UserId>,
+    ) -> Result<Vec<crate::model::ScheduledEventUser>> {
+        if !(1..=100).contains(&limit) {
+            return Err(Error::other(
+                "scheduled event subscriber limit must be from 1 to 100",
+            ));
+        }
+        let guild = self
+            .guild_id()
+            .ok_or_else(|| Error::other("scheduled events require a guild context"))?;
+        self.http
+            .get_scheduled_event_users(
+                guild,
+                id,
+                Some(u64::from(limit)),
+                after.map(serenity::http::UserPagination::After),
+                Some(true),
+            )
+            .await
+            .map_err(|e| moderation_error(e, "VIEW_CHANNEL for scheduled event subscribers"))
+    }
+
+    /// Read Discord's interested-user count, retaining `None` when it is omitted.
+    ///
+    /// This is a snapshot, not a local count of a paged subscriber list.
+    pub async fn scheduled_event_subscriber_count(
+        &self,
+        id: crate::model::ScheduledEventId,
+    ) -> Result<Option<u64>> {
+        let guild = self
+            .guild_id()
+            .ok_or_else(|| Error::other("scheduled events require a guild context"))?;
+        Ok(self
+            .http
+            .get_scheduled_event(guild, id, true)
+            .await
+            .map_err(|e| moderation_error(e, "VIEW_CHANNEL for scheduled event subscriber count"))?
+            .user_count)
+    }
+
     /// Delete a guild event. Authorize the invoker separately.
     pub async fn delete_scheduled_event(&self, id: crate::model::ScheduledEventId) -> Result<()> {
         let guild = self
@@ -1043,14 +1245,33 @@ impl Context {
     /// not a per-message receipt. Stops on the first error; earlier successful
     /// deletes are not rolled back and an error does not carry a partial count.
     pub async fn purge(&self, limit: usize) -> Result<usize> {
+        self.purge_inner(limit, None).await
+    }
+
+    /// Inspect at most `limit` latest messages and delete those matching all conditions.
+    /// Nonmatches count toward the scan limit. Uses the same bulk-100 and old/single
+    /// deletion path as [`Self::purge`], including its permissions and partial effects.
+    /// Authorize the invoker separately; content filters need message-content access.
+    pub async fn purge_filtered(&self, limit: usize, filter: &super::PurgeFilter) -> Result<usize> {
+        filter.validate()?;
+        self.purge_inner(limit, Some(filter)).await
+    }
+
+    async fn purge_inner(
+        &self,
+        limit: usize,
+        filter: Option<&super::PurgeFilter>,
+    ) -> Result<usize> {
         self.moderation_guild()?;
         let channel = self.channel_id();
         let http = &self.http;
         let mut deleted = 0;
+        let mut inspected = 0;
         let mut before = None;
         let mut seen = std::collections::HashSet::new();
-        while deleted < limit {
-            let page_limit = (limit - deleted).min(100) as u8;
+        while if filter.is_some() { inspected } else { deleted } < limit {
+            let remaining = limit - if filter.is_some() { inspected } else { deleted };
+            let page_limit = remaining.min(100) as u8;
             let messages = http
                 .get_messages(
                     channel,
@@ -1071,9 +1292,11 @@ impl Context {
             let ids: Vec<_> = messages
                 .iter()
                 .take(page_limit as usize)
+                .filter(|message| filter.is_none_or(|filter| filter.matches(message)))
                 .map(|m| m.id)
                 .filter(|id| seen.insert(*id))
                 .collect();
+            inspected += messages.len().min(page_limit as usize);
             let batches = purge_batches(&ids, unix_millis()?);
             deleted += delete_batches(batches, |batch| async move {
                 match batch {
@@ -1115,6 +1338,28 @@ impl Context {
                 moderation_error(
                     e,
                     "CREATE_PUBLIC_THREADS; check parent channel type and permissions",
+                )
+            })
+    }
+
+    /// Create a private thread in the current guild text channel.
+    /// Requires CREATE_PRIVATE_THREADS; Discord checks the parent and membership.
+    /// `invitable` allows members without MANAGE_THREADS to invite others.
+    /// Commands must authorize the invoker separately.
+    pub async fn create_private_thread(
+        &self,
+        name: impl Into<String>,
+        invitable: bool,
+    ) -> Result<crate::model::GuildChannel> {
+        self.moderation_guild()?;
+        let builder = private_thread(name.into(), invitable)?;
+        self.http
+            .create_thread(self.channel_id(), &builder, None)
+            .await
+            .map_err(|e| {
+                moderation_error(
+                    e,
+                    "CREATE_PRIVATE_THREADS; check parent channel type and permissions",
                 )
             })
     }
@@ -1234,6 +1479,15 @@ fn public_thread(name: String) -> Result<serenity::builder::CreateThread<'static
     }
     Ok(serenity::builder::CreateThread::new(name)
         .kind(serenity::model::channel::ChannelType::PublicThread))
+}
+
+fn private_thread(
+    name: String,
+    invitable: bool,
+) -> Result<serenity::builder::CreateThread<'static>> {
+    Ok(public_thread(name)?
+        .kind(serenity::model::channel::ChannelType::PrivateThread)
+        .invitable(invitable))
 }
 
 #[cfg(test)]
@@ -1421,6 +1675,26 @@ mod moderation_tests {
     }
 
     #[test]
+    fn poll_voter_page_limits() {
+        assert!(validate_voter_limit(0).is_err());
+        assert!(validate_voter_limit(1).is_ok());
+        assert!(validate_voter_limit(100).is_ok());
+        assert!(validate_voter_limit(101).is_err());
+    }
+
+    #[test]
+    fn private_thread_payload_and_validation() {
+        for invitable in [false, true] {
+            let payload =
+                serde_json::to_value(private_thread("Private".into(), invitable).unwrap()).unwrap();
+            assert_eq!(payload["type"], 12);
+            assert_eq!(payload["invitable"], invitable);
+        }
+        assert!(private_thread(" ".into(), true).is_err());
+        assert!(private_thread("x".repeat(101), false).is_err());
+    }
+
+    #[test]
     fn purge_fourteen_day_boundary_uses_individual_deletes() {
         let now = 1_800_000_000_000;
         let boundary = now - 14 * 24 * 60 * 60 * 1000;
@@ -1516,5 +1790,37 @@ mod moderation_tests {
         assert!(public_thread("  ".into()).is_err());
         assert!(public_thread("x".repeat(101)).is_err());
         assert!(public_thread("é".repeat(100)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn parity_fixture_poll_create() {
+        let input: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/parity/poll.input.json"
+        ))
+        .unwrap();
+        let answers = input["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect();
+        let poll = poll_builder(
+            input["question"].as_str().unwrap().into(),
+            answers,
+            std::time::Duration::from_secs(input["duration_seconds"].as_u64().unwrap()),
+            input["multiple"].as_bool().unwrap(),
+        )
+        .unwrap();
+        let actual = serde_json::to_value(poll).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/parity/poll.expected.json"
+        ))
+        .unwrap();
+        assert_eq!(actual, expected);
     }
 }

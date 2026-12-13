@@ -1,0 +1,22 @@
+{
+  "question": {
+    "text": "Lunch?"
+  },
+  "answers": [
+    {
+      "poll_media": {
+        "text": "Rice",
+        "emoji": null
+      }
+    },
+    {
+      "poll_media": {
+        "text": "Noodles",
+        "emoji": null
+      }
+    }
+  ],
+  "duration": 1,
+  "allow_multiselect": true,
+  "layout_type": null
+}

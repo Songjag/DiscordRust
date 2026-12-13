@@ -27,6 +27,7 @@ impl ContextMenuKind {
 /// A registered context menu command.
 #[derive(Clone)]
 pub struct ContextMenuCommand {
+    pub(crate) availability: super::CommandAvailability,
     pub(crate) cog_owner: Option<std::sync::Arc<str>>,
     /// Display name shown in the right-click menu.
     pub name: String,
@@ -50,6 +51,7 @@ impl ContextMenuCommand {
             name: name.into(),
             name_localizations: Vec::new(),
             cog_owner: None,
+            availability: super::CommandAvailability::default(),
             kind,
             guild_id: None,
             error_handler: None,
@@ -84,7 +86,19 @@ impl ContextMenuCommand {
         for (locale, name) in &self.name_localizations {
             command = command.name_localized(locale, name);
         }
-        command
+        self.availability.apply(command)
+    }
+
+    /// Set global-menu interaction surfaces.
+    pub fn contexts(mut self, contexts: Vec<super::InteractionContext>) -> Self {
+        self.availability.contexts = Some(contexts);
+        self
+    }
+
+    /// Set the installation types enabled for this menu.
+    pub fn installation_types(mut self, types: Vec<super::InstallationContext>) -> Self {
+        self.availability.installations = Some(types);
+        self
     }
 
     /// Run the callback.

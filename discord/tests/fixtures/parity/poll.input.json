@@ -1,0 +1,9 @@
+{
+  "question": "Lunch?",
+  "answers": [
+    "Rice",
+    "Noodles"
+  ],
+  "duration_seconds": 3600,
+  "multiple": true
+}

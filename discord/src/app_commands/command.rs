@@ -44,6 +44,7 @@ pub type CogErrorHandler =
 /// Analogous to `discord.app_commands.Command`.
 #[derive(Clone)]
 pub struct SlashCommand {
+    pub(crate) availability: super::CommandAvailability,
     pub(crate) cog_owner: Option<std::sync::Arc<str>>,
     /// Command name as registered with Discord.
     pub name: String,
@@ -127,7 +128,7 @@ impl SlashCommand {
         if let Some(permissions) = self.default_member_permissions {
             command = command.default_member_permissions(permissions);
         }
-        command
+        self.availability.apply(command)
     }
 
     pub(crate) fn create_options(&self) -> Vec<serenity::builder::CreateCommandOption> {
@@ -214,6 +215,7 @@ pub struct SlashCommandBuilder {
     guild_id: Option<GuildId>,
     default_member_permissions: Option<crate::model::Permissions>,
     dm_permission: bool,
+    availability: super::CommandAvailability,
     checks: Vec<BoxedAppCheck>,
     cooldown: Option<Arc<Cooldown>>,
     max_concurrency: Option<crate::ext::commands::MaxConcurrency>,
@@ -241,6 +243,7 @@ impl SlashCommandBuilder {
             guild_id: None,
             default_member_permissions: None,
             dm_permission: true,
+            availability: super::CommandAvailability::default(),
             checks: Vec::new(),
             cooldown: None,
             max_concurrency: None,
@@ -357,10 +360,23 @@ impl SlashCommandBuilder {
         self
     }
 
+    /// Set global-command interaction surfaces (guild, bot DM or private channel).
+    pub fn contexts(mut self, contexts: Vec<super::InteractionContext>) -> Self {
+        self.availability.contexts = Some(contexts);
+        self
+    }
+
+    /// Set guild/user installation types; the application must enable them too.
+    pub fn installation_types(mut self, types: Vec<super::InstallationContext>) -> Self {
+        self.availability.installations = Some(types);
+        self
+    }
+
     /// Finish building the slash command without registering or syncing it.
     pub fn build(self) -> SlashCommand {
         SlashCommand {
             cog_owner: None,
+            availability: self.availability,
             name: self.name,
             description: self.description,
             name_localizations: self.name_localizations,

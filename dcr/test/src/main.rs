@@ -293,6 +293,74 @@ async fn ask_name(ctx: Context) -> Result<()> {
     }
 }
 
+#[command(name = "event-edit", check = checks::guild_only(), description = "Rename/reschedule a voice event and inspect subscribers")]
+async fn event_edit(
+    ctx: Context,
+    id: u64,
+    voice_channel: ChannelId,
+    #[rest] name: String,
+) -> Result<()> {
+    if id == 0 {
+        return Err(Error::other("event ID must be positive"));
+    }
+    if !ctx.author_has_permission(Permissions::MANAGE_EVENTS) {
+        return Err(Error::other("Invoker needs MANAGE_EVENTS"));
+    }
+    let id = ScheduledEventId::new(id);
+    let start = Timestamp::from_unix_timestamp(Timestamp::now().unix_timestamp() + 3600)
+        .map_err(|error| Error::other(error.to_string()))?;
+    ctx.edit_scheduled_event(
+        id,
+        &name,
+        start,
+        ScheduledEventKind::Voice {
+            channel_id: voice_channel,
+        },
+        None,
+    )
+    .await?;
+    let subscribers = ctx.scheduled_event_subscribers(id, 100, None).await?;
+    let total = ctx
+        .scheduled_event_subscriber_count(id)
+        .await?
+        .map(|count| count.to_string())
+        .unwrap_or_else(|| "unknown".into());
+    ctx.respond(format!(
+        "Edited event {id}: next start in one hour; {} subscribers in this page, total {total}.",
+        subscribers.len()
+    ))
+    .await
+}
+
+#[command(
+    name = "wait-edit",
+    description = "Wait up to 30 seconds for an edit of this command message"
+)]
+async fn wait_edit(ctx: Context) -> Result<()> {
+    let id = ctx
+        .message()
+        .ok_or_else(|| Error::other("prefix message required"))?
+        .id;
+    let edited = ctx.state().wait_for(
+        move |event| matches!(event, discord::model::GatewayEvent::MessageUpdate(update) if update.id == id),
+        Duration::from_secs(30),
+    );
+    ctx.respond("Edit your command message within 30 seconds.")
+        .await?;
+    match edited.await {
+        Ok(discord::model::GatewayEvent::MessageUpdate(update)) => {
+            ctx.respond(format!(
+                "Edit observed: {}",
+                update.content.as_deref().unwrap_or("(content unavailable)")
+            ))
+            .await
+        }
+        Err(Error::WaitTimeout) => ctx.respond("No edit before timeout.").await,
+        Err(error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
 #[command]
 async fn sendfile(ctx: Context) -> Result<()> {
     use std::io::Write;
@@ -323,9 +391,179 @@ async fn sendfile(ctx: Context) -> Result<()> {
     ctx.send_file(&cleanup.0).await.map(|_| ())
 }
 
+struct DemoFile(std::path::PathBuf);
+impl Drop for DemoFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn demo_file(ctx: &Context, label: &str, data: &[u8]) -> Result<DemoFile> {
+    use std::io::Write;
+    let id = ctx
+        .message()
+        .ok_or_else(|| Error::other("prefix message required"))?
+        .id;
+    let path = std::env::temp_dir().join(format!(
+        "discordrust-{label}-{}-{id}.txt",
+        std::process::id()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    let cleanup = DemoFile(path);
+    file.write_all(data)?;
+    Ok(cleanup)
+}
+
+#[command(
+    name = "safe-files",
+    description = "Send a small file and show local rejection of a sparse over-limit file"
+)]
+async fn safe_files(ctx: Context) -> Result<()> {
+    let small = demo_file(&ctx, "small", b"Small safe attachment\n")?;
+    ctx.send_file(&small.0).await?;
+    let large = demo_file(&ctx, "over-limit", b"")?;
+    let file = std::fs::OpenOptions::new().write(true).open(&large.0)?;
+    file.set_len(ctx.attachment_size_limit() + 1)?;
+    drop(file);
+    match ctx.send_file(&large.0).await {
+        Err(error) => {
+            ctx.respond(format!("Expected local rejection: {error}"))
+                .await
+        }
+        Ok(_) => Err(Error::other("over-limit demo unexpectedly sent a message")),
+    }
+}
+
+#[command(name = "webhook-thread", check = checks::guild_only(), description = "Create/manage a webhook and send a file into a child thread")]
+async fn webhook_thread(ctx: Context, thread: ChannelId) -> Result<()> {
+    if !ctx.author_has_permission(Permissions::MANAGE_WEBHOOKS) {
+        return Err(Error::other(
+            "Invoker needs MANAGE_WEBHOOKS in this parent channel",
+        ));
+    }
+    let file = demo_file(&ctx, "webhook", b"Part 15 webhook attachment\n")?;
+    let created = ctx.create_webhook(ctx.channel_id(), "Part 15 demo").await?;
+    let operation = async {
+        let hook = created
+            .sender()
+            .cloned()
+            .ok_or_else(|| Error::other("created webhook has no execution token"))?
+            .in_thread(thread);
+        let _metadata = ctx.fetch_webhook(created.id).await?;
+        ctx.edit_webhook(created.id, WebhookEdit::new().name("Part 15 edited"))
+            .await?;
+        hook.send_with_files("Part 15 thread upload", [&file.0])
+            .await
+    }
+    .await;
+    let cleanup = ctx.delete_webhook(created.id).await;
+    let message = operation?;
+    cleanup?;
+    ctx.respond(format!(
+        "Webhook message {} sent to thread {thread}; demo webhook removed.",
+        message.id
+    ))
+    .await
+}
+
 #[command]
 async fn react(ctx: Context) -> Result<()> {
     ctx.react("✅").await
+}
+
+#[command(
+    name = "emoji",
+    description = "Convert one Unicode emoji and react without custom-emoji lookup"
+)]
+async fn emoji_demo(ctx: Context, emoji: UnicodeEmoji) -> Result<()> {
+    ctx.react(emoji.clone()).await?;
+    ctx.respond(format!("Unicode emoji: {emoji}")).await
+}
+
+#[command(
+    name = "message-lookup",
+    description = "Look up a message ID/link in readable guild channels"
+)]
+async fn message_lookup_demo(ctx: Context, message: Message) -> Result<()> {
+    // Show metadata only; production commands must authorize content disclosure.
+    ctx.respond(format!(
+        "Message {} is in channel {}.",
+        message.id, message.channel_id
+    ))
+    .await
+}
+
+#[command(
+    name = "user-lookup",
+    description = "Look up an exact username/display name in cache or shared guilds, including DMs"
+)]
+async fn user_lookup_demo(ctx: Context, #[rest] name: String) -> Result<()> {
+    use discord::ext::commands::Converter;
+    let user = User::convert(&ctx, &name).await?;
+    ctx.respond(format!("User {} ({})", user.id, user.name))
+        .await
+}
+
+#[command(name = "purge-author", check = checks::guild_only(), description = "Inspect at most 100 messages and purge one author's messages")]
+async fn purge_author(ctx: Context, author: UserId, limit: usize) -> Result<()> {
+    if !ctx.author_has_permission(Permissions::MANAGE_MESSAGES) {
+        return Err(Error::other("Invoker needs MANAGE_MESSAGES"));
+    }
+    if !(1..=100).contains(&limit) {
+        return Err(Error::other("demo scan limit must be 1..=100"));
+    }
+    let count = ctx
+        .purge_filtered(limit, &PurgeFilter::new().author(author))
+        .await?;
+    ctx.respond(format!(
+        "Deleted {count} matching messages from the latest {limit}."
+    ))
+    .await
+}
+
+#[command(name = "private-thread", check = checks::guild_only())]
+async fn private_thread_demo(ctx: Context, #[rest] name: String) -> Result<()> {
+    if !ctx.author_has_permission(Permissions::CREATE_PRIVATE_THREADS) {
+        return Err(Error::other("Invoker needs CREATE_PRIVATE_THREADS"));
+    }
+    let thread = ctx.create_private_thread(name, false).await?;
+    ctx.respond(format!(
+        "Created private thread {} (bot is its initial member).",
+        thread.id
+    ))
+    .await
+}
+
+#[command(name = "forum-post", check = checks::guild_only(), description = "Create a forum post with an optional tag; use in a test guild")]
+async fn forum_post_demo(ctx: Context, forum: ChannelId, tag: Option<u64>) -> Result<()> {
+    // Restrict this demo's cross-channel operation to server administrators.
+    if !ctx.author_has_permission(Permissions::ADMINISTRATOR) {
+        return Err(Error::other("This demo requires a guild administrator"));
+    }
+    let channel = forum
+        .to_channel(ctx.http().serenity())
+        .await
+        .map_err(discord::error::ApiError)?;
+    if !matches!(channel, discord::model::Channel::Guild(ref channel) if Some(channel.guild_id) == ctx.guild_id())
+    {
+        return Err(Error::other("forum must belong to this guild"));
+    }
+    let mut options = ForumPostOptions::new(
+        "Part 15 forum demo",
+        "A post created with the existing forum API.",
+    );
+    if let Some(tag) = tag {
+        if tag == 0 {
+            return Err(Error::other("tag ID must be positive"));
+        }
+        options = options.add_tag(ForumTagId::new(tag));
+    }
+    let post = ctx.create_forum_post(forum, options).await?;
+    ctx.respond(format!("Created forum post {}.", post.id))
+        .await
 }
 
 #[command]
@@ -841,6 +1079,25 @@ async fn receive_demo(ctx: Context) -> Result<()> {
 }
 
 // ── Ported from the previous dcr/test: music queue, guild-admin roles,
+#[command(
+    name = "pages",
+    description = "Reusable paginator with timeout and owner-only navigation"
+)]
+async fn pages(ctx: Context) -> Result<()> {
+    let lines = (1..=55).map(|n| format!("Page demo line {n}: preserved in input order"));
+    let paginator = Paginator::from_lines(lines, 500)?
+        .for_user(ctx.author_id())
+        .with_timeout(Duration::from_secs(60));
+    ctx.send_paginator(paginator).await?;
+    Ok(())
+}
+
+#[slash(name = "context-surfaces", description = "Installation and interaction contexts", contexts = ["guild", "bot_dm", "private_channel"], installation_types = ["guild", "user"])]
+async fn context_surfaces(ctx: Context) -> Result<()> {
+    ctx.respond("This command supports guild, bot DM and user-installed private contexts.")
+        .await
+}
+
 // ── poll, and the slash panel/modal/private/defer demos ─────────────────
 
 #[command(check = checks::guild_only(), description = "Play an audio file from this machine")]
@@ -966,6 +1223,23 @@ async fn rmrole(ctx: Context) -> Result<()> {
         .await
 }
 
+#[command(
+    name = "parity-embed",
+    description = "Display the embed used in the payload parity fixture"
+)]
+async fn parity_embed_demo(ctx: Context) -> Result<()> {
+    ctx.send(
+        Embed::new()
+            .title("Status")
+            .description("Ready")
+            .color(Color::from(0x123456))
+            .field("mode", "Rust", true)
+            .footer("Fixture"),
+    )
+    .await?;
+    Ok(())
+}
+
 #[command(description = "Create a sample poll")]
 async fn poll(ctx: Context) -> Result<()> {
     ctx.send_poll(
@@ -976,6 +1250,46 @@ async fn poll(ctx: Context) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+#[command(
+    name = "poll-results",
+    description = "Read poll results and a voter page; optional true ends a bot-owned poll"
+)]
+async fn poll_results_demo(ctx: Context, id: u64, end: Option<bool>) -> Result<()> {
+    if id == 0 {
+        return Err(Error::other("message ID must be positive"));
+    }
+    let id = MessageId::new(id);
+    if end.unwrap_or(false) {
+        if !ctx.author_has_permission(Permissions::MANAGE_MESSAGES) {
+            return Err(Error::other(
+                "Ending the demo poll requires MANAGE_MESSAGES",
+            ));
+        }
+        ctx.end_poll(id).await?;
+    }
+    let snapshot = ctx.poll_results(id).await?;
+    let mut output = format!("Poll results (finalized: {:?}):\n", snapshot.is_finalized);
+    for answer in &snapshot.answers {
+        let votes = answer
+            .votes
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        output.push_str(&format!(
+            "{}: {} — {votes} votes\n",
+            answer.id,
+            answer.text.as_deref().unwrap_or("(emoji answer)")
+        ));
+    }
+    if let Some(answer) = snapshot.answers.first() {
+        let voters = ctx.poll_voters(id, answer.id, 10, None).await?;
+        output.push_str(&format!(
+            "First answer voter page: {} users (up to 10).",
+            voters.len()
+        ));
+    }
+    ctx.respond(output).await
 }
 
 #[slash(name = "panel", description = "Open the button and select-menu demo")]
@@ -1064,6 +1378,15 @@ impl TestFeedback {
 }
 
 async fn setup(bot: &mut Bot) -> Result<()> {
+    let mut translator = discord::app_commands::Translator::new();
+    translator.insert("vi", "context-surfaces.name", "noi-dung-lenh")?;
+    translator.insert(
+        "vi",
+        "context-surfaces.description",
+        "Demo bản dịch động khi đồng bộ",
+    )?;
+    bot.set_translator(translator);
+
     let task = demo_background_task()?;
     task.change_interval(std::time::Duration::from_secs(90))?;
     bot.add_task(task)?;
@@ -1115,6 +1438,13 @@ async fn setup(bot: &mut Bot) -> Result<()> {
         stream_demo(),
         receive_demo(),
         shard_stats(),
+        pages(),
+        wait_edit(),
+        event_edit(),
+        webhook_thread(),
+        purge_author(),
+        private_thread_demo(),
+        forum_post_demo(),
         ask(),
         panel(),
         join(),
@@ -1125,7 +1455,11 @@ async fn setup(bot: &mut Bot) -> Result<()> {
         ask_name(),
         slow(),
         sendfile(),
+        safe_files(),
         react(),
+        emoji_demo(),
+        message_lookup_demo(),
+        user_lookup_demo(),
         play(),
         queue(),
         skip(),
@@ -1135,10 +1469,13 @@ async fn setup(bot: &mut Bot) -> Result<()> {
         mkrole(),
         rmrole(),
         poll(),
+        poll_results_demo(),
+        parity_embed_demo(),
     ] {
         bot.add_command(command).await?;
     }
     for command in [
+        context_surfaces(),
         daily_slash(),
         report(),
         feedback(),
@@ -1159,6 +1496,9 @@ async fn setup(bot: &mut Bot) -> Result<()> {
         .name_localized("vi", "nhom-demo")
         .description_localized("vi", "Nhóm lệnh demo");
     demo.add_command(demo_ping())?;
+    let mut subgroup = discord::app_commands::SlashCommandGroup::new("nested", "Nested group demo");
+    subgroup.add_command(demo_ping())?;
+    demo.add_group(subgroup)?;
     bot.add_slash_group(demo)?;
 
     let mut tools = CommandGroup::new("tools");

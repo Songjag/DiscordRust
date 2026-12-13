@@ -6,9 +6,12 @@
 
 // ── ID types ─────────────────────────────────────────────────────────────────
 pub use serenity::model::id::{
-    ApplicationId, AttachmentId, AuditLogEntryId, ChannelId, EmojiId, ForumTagId, GuildId,
-    IntegrationId, MessageId, RoleId, RuleId, SoundId, StickerId, UserId, WebhookId,
+    AnswerId, ApplicationId, AttachmentId, AuditLogEntryId, ChannelId, EmojiId, ForumTagId,
+    GuildId, IntegrationId, MessageId, RoleId, RuleId, SoundId, StickerId, UserId, WebhookId,
 };
+
+pub mod poll;
+pub use poll::{PollAnswerResult, PollSnapshot};
 
 // ── AutoMod ─────────────────────────────────────────────────────────────────
 pub use serenity::model::guild::automod::{
@@ -48,8 +51,8 @@ pub use serenity::model::guild::{Member, PartialMember, Role};
 pub use serenity::model::user::User;
 
 // ── Guild ─────────────────────────────────────────────────────────────────────
-pub use serenity::model::guild::ScheduledEvent;
 pub use serenity::model::guild::{Guild, PartialGuild, UnavailableGuild};
+pub use serenity::model::guild::{ScheduledEvent, ScheduledEventUser};
 pub use serenity::model::id::ScheduledEventId;
 pub(crate) mod scheduled_event;
 pub use scheduled_event::ScheduledEventKind;
@@ -255,3 +258,33 @@ impl Color {
 
 mod presence;
 pub use presence::{Activity, Status};
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn parity_fixture_embed() {
+        let input: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/parity/embed.input.json"))
+                .unwrap();
+        let mut embed = Embed::new()
+            .title(input["title"].as_str().unwrap())
+            .description(input["description"].as_str().unwrap())
+            .color(Color::from(input["color"].as_u64().unwrap() as u32))
+            .footer(input["footer"].as_str().unwrap());
+        for field in input["fields"].as_array().unwrap() {
+            embed = embed.field(
+                field["name"].as_str().unwrap(),
+                field["value"].as_str().unwrap(),
+                field["inline"].as_bool().unwrap(),
+            );
+        }
+        let actual = serde_json::to_value(embed.to_serenity()).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/parity/embed.expected.json"
+        ))
+        .unwrap();
+        assert_eq!(actual, expected);
+    }
+}

@@ -293,6 +293,52 @@ impl Converter for Emoji {
     }
 }
 
+/// One Unicode emoji sequence, including flags, skin tones and ZWJ sequences.
+/// Validated against the `emojis` crate's Unicode data, without HTTP. Custom
+/// guild emoji mentions and shortcodes belong to other converters.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UnicodeEmoji(String);
+
+impl UnicodeEmoji {
+    /// Validate one raw Unicode emoji, preserving its original spelling.
+    /// Minimally qualified variants are accepted; surrounding text is rejected.
+    pub fn parse(input: &str) -> Result<Self> {
+        emojis::get(input)
+            .ok_or_else(|| failed(input, "UnicodeEmoji", "expected one raw Unicode emoji"))?;
+        Ok(Self(input.into()))
+    }
+
+    /// The original Unicode sequence, suitable for a reaction or message.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for UnicodeEmoji {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for UnicodeEmoji {
+    type Err = crate::error::Error;
+    fn from_str(input: &str) -> Result<Self> {
+        Self::parse(input)
+    }
+}
+
+impl From<UnicodeEmoji> for crate::model::ReactionType {
+    fn from(emoji: UnicodeEmoji) -> Self {
+        Self::Unicode(emoji.0)
+    }
+}
+
+impl Converter for UnicodeEmoji {
+    fn convert(_ctx: &Context, input: &str) -> Pin<Box<dyn Future<Output = Result<Self>> + Send>> {
+        Box::pin(std::future::ready(Self::parse(input)))
+    }
+}
+
 // A link must belong to the invocation's guild (or @me in a DM).
 fn message_reference(
     input: &str,
@@ -338,28 +384,62 @@ fn user_matches(user: &serenity::model::user::User, name: &str) -> bool {
     user.name == name || user.global_name.as_deref() == Some(name)
 }
 
+fn merge_user(
+    found: &mut Option<crate::model::User>,
+    user: crate::model::User,
+    input: &str,
+) -> Result<()> {
+    if found.as_ref().is_some_and(|old| old.id != user.id) {
+        return Err(failed(
+            input,
+            "User",
+            "ambiguous name; use an ID or mention",
+        ));
+    }
+    *found = Some(user);
+    Ok(())
+}
+
+fn http_status(error: &serenity::Error) -> Option<u16> {
+    match error {
+        serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
+            Some(response.status_code.as_u16())
+        }
+        _ => None,
+    }
+}
+
+/// Names resolve from the global cache first, then member pages in the current
+/// guild, or shared cached guilds in DMs. REST member listing needs GUILD_MEMBERS.
+/// This can cost one request per 1000 members per guild; there is no global search.
 impl Converter for serenity::model::user::User {
     fn convert(ctx: &Context, input: &str) -> Pin<Box<dyn Future<Output = Result<Self>> + Send>> {
         let id = entity_id(input, &["<@!", "<@"], "User");
         let http = ctx.http.clone();
-        let cached = ctx
-            .cache
-            .users()
-            .iter()
-            .filter(|user| {
-                id.as_ref()
-                    .ok()
-                    .copied()
-                    .flatten()
-                    .map_or_else(|| user_matches(user, input), |id| user.id.get() == id)
-            })
-            .map(|user| user.value().clone())
-            .collect::<Vec<_>>();
-        let guild = ctx.guild_id();
+        let mut cached = None;
+        let mut cache_result = Ok(());
+        for user in ctx.cache.users().iter().filter(|user| {
+            id.as_ref()
+                .ok()
+                .copied()
+                .flatten()
+                .map_or_else(|| user_matches(user, input), |id| user.id.get() == id)
+        }) {
+            if let Err(error) = merge_user(&mut cached, user.value().clone(), input) {
+                cache_result = Err(error);
+                break;
+            }
+        }
+        let in_dm = ctx.guild_id().is_none();
+        let mut guilds = ctx
+            .guild_id()
+            .map_or_else(|| ctx.cache.guilds(), |guild| vec![guild]);
+        guilds.sort();
         let input = input.to_owned();
         Box::pin(async move {
             let id = id?;
-            if let Some(user) = unique(cached.into_iter(), &input, "User")? {
+            cache_result?;
+            if let Some(user) = cached {
                 return Ok(user);
             }
             if let Some(id) = id {
@@ -369,37 +449,40 @@ impl Converter for serenity::model::user::User {
                     .map_err(crate::error::ApiError)
                     .map_err(Into::into);
             }
-            // Discord has no global username-search endpoint. On a cache miss,
-            // search this guild's members without accepting guild nicknames.
-            let Some(guild) = guild else {
-                return required(None, &input, "User");
-            };
-            let mut after = None;
             let mut found = None;
-            loop {
-                let page = http
-                    .get_guild_members(guild, Some(1000), after)
-                    .await
-                    .map_err(crate::error::ApiError)?;
-                let matched = unique(
-                    page.iter()
-                        .map(|m| &m.user)
+            let mut unavailable = false;
+            for guild in guilds {
+                let mut after = None;
+                loop {
+                    let page = match http.get_guild_members(guild, Some(1000), after).await {
+                        Ok(page) => page,
+                        Err(error) if in_dm && matches!(http_status(&error), Some(403 | 404)) => {
+                            unavailable = true;
+                            break;
+                        }
+                        Err(error) => return Err(crate::error::ApiError(error).into()),
+                    };
+                    for user in page
+                        .iter()
+                        .map(|member| &member.user)
                         .filter(|user| user_matches(user, &input))
-                        .cloned(),
-                    &input,
-                    "User",
-                )?;
-                found = unique(found.into_iter().chain(matched), &input, "User")?;
-                if page.len() < 1000 {
-                    break;
+                    {
+                        merge_user(&mut found, user.clone(), &input)?;
+                    }
+                    if page.len() < 1000 {
+                        break;
+                    }
+                    let next = page.iter().map(|member| member.user.id.get()).max();
+                    if next <= after {
+                        return Err(failed(&input, "User", "member pagination did not advance"));
+                    }
+                    after = next;
                 }
-                let next = page.iter().map(|m| m.user.id.get()).max();
-                if next <= after {
-                    return Err(failed(&input, "User", "member pagination did not advance"));
-                }
-                after = next;
             }
-            required(found, &input, "User")
+            if unavailable {
+                return Err(failed(&input, "User", "shared-guild member lookup is unavailable; enable GUILD_MEMBERS or use an ID/mention (no global username search)"));
+            }
+            found.ok_or_else(|| failed(&input, "User", "name not found in cache or shared/current guilds; use an ID/mention (no global username search)"))
         })
     }
 }
@@ -484,40 +567,112 @@ impl<T: LiteralValues + Send + 'static> Converter for Literal<T> {
     }
 }
 
+fn readable_message_channel(
+    guild: &crate::model::Guild,
+    channel: &crate::model::GuildChannel,
+    bot: UserId,
+) -> bool {
+    use crate::model::Permissions;
+    use serenity::model::channel::ChannelType;
+    let Some(member) = guild.members.get(&bot) else {
+        return false;
+    };
+    if !channel.is_text_based() {
+        return false;
+    }
+    let is_thread = matches!(
+        channel.kind,
+        ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
+    );
+    let parent = if is_thread {
+        let Some(parent) = channel.parent_id.and_then(|id| guild.channels.get(&id)) else {
+            return false;
+        };
+        parent
+    } else {
+        channel
+    };
+    let permissions = guild.user_permissions_in(parent, member);
+    let mut required = Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY;
+    if matches!(channel.kind, ChannelType::Voice | ChannelType::Stage) {
+        required |= Permissions::CONNECT;
+    }
+    permissions.contains(required)
+        && (channel.kind != ChannelType::PrivateThread
+            || permissions.contains(Permissions::MANAGE_THREADS)
+            || channel.member.is_some()
+            || channel.owner_id == Some(bot))
+}
+
+/// A bare ID tries the current channel, then cached readable guild channels and
+/// known accessible threads, one GET per channel (linear cost). A link targets
+/// its channel directly and must match this guild, or @me in DMs. Guild scanning
+/// requires cached bot membership/roles; unknown permissions are never guessed.
+/// No archived-thread discovery or cross-guild/global scan is performed. Discord
+/// enforces access again; commands must authorize their invoker before exposing content.
 impl Converter for Message {
     fn convert(ctx: &Context, input: &str) -> Pin<Box<dyn Future<Output = Result<Self>> + Send>> {
         let reference = message_reference(input, ctx.guild_id());
         let current = ctx.channel_id();
-        let guild = ctx.guild_id();
+        let guild_id = ctx.guild_id();
         let http = ctx.http.clone();
+        let cache = ctx.cache.clone();
         let input = input.to_owned();
         Box::pin(async move {
-            let (linked_channel, id) = reference?;
-            let first = http.get_message(current, id).await;
-            if first.is_ok() || linked_channel.is_none() || linked_channel == Some(current) {
-                return first.map_err(crate::error::ApiError).map_err(Into::into);
+            let (linked, id) = reference?;
+            let channel_id = linked.unwrap_or(current);
+            if channel_id != current {
+                let channel = http
+                    .get_channel(channel_id)
+                    .await
+                    .map_err(crate::error::ApiError)?;
+                match channel {
+                    Channel::Guild(channel) if Some(channel.guild_id) == guild_id => {
+                        let readable = cache.guild(channel.guild_id).is_some_and(|guild| {
+                            readable_message_channel(&guild, &channel, cache.current_user().id)
+                        });
+                        if !readable {
+                            return Err(failed(&input, "Message", "linked channel is not known to be readable by the bot; check VIEW_CHANNEL, READ_MESSAGE_HISTORY and cached membership"));
+                        }
+                    }
+                    Channel::Private(_) if guild_id.is_none() => {}
+                    _ => {
+                        return Err(failed(
+                            &input,
+                            "Message",
+                            "linked channel does not belong to this context",
+                        ))
+                    }
+                }
             }
-            let channel_id = linked_channel.expect("checked linked channel");
-            let channel = http
-                .get_channel(channel_id)
-                .await
-                .map_err(crate::error::ApiError)?;
-            let valid = match channel {
-                Channel::Guild(c) => Some(c.guild_id) == guild,
-                Channel::Private(_) => guild.is_none(),
-                _ => false,
-            };
-            if !valid {
-                return Err(failed(
-                    &input,
-                    "Message",
-                    "linked channel does not belong to this context",
-                ));
+            match http.get_message(channel_id, id).await {
+                Ok(message) => return Ok(message),
+                Err(error)
+                    if linked.is_none()
+                        && guild_id.is_some()
+                        && http_status(&error) == Some(404) => {}
+                Err(error) => return Err(crate::error::ApiError(error).into()),
             }
-            http.get_message(channel_id, id)
-                .await
-                .map_err(crate::error::ApiError)
-                .map_err(Into::into)
+            let candidates = guild_id.and_then(|id| cache.guild(id)).and_then(|guild| {
+                let bot = cache.current_user().id;
+                guild.members.contains_key(&bot).then(|| {
+                    let mut ids: Vec<_> = guild.channels.values().chain(guild.threads.iter())
+                        .filter(|channel| channel.id != current && readable_message_channel(&guild, channel, bot))
+                        .map(|channel| channel.id).collect();
+                    ids.sort();
+                    ids.dedup();
+                    ids
+                })
+            }).ok_or_else(|| failed(&input, "Message", "guild scan requires cached guild and bot membership to verify read permissions; use a message link"))?;
+            for channel in candidates {
+                match http.get_message(channel, id).await {
+                    Ok(message) => return Ok(message),
+                    Err(error) if http_status(&error) == Some(404) => continue,
+                    Err(error) if http_status(&error) == Some(403) => return Err(failed(&input, "Message", "bot read permission changed during lookup; refresh the cache or use a readable message link")),
+                    Err(error) => return Err(crate::error::ApiError(error).into()),
+                }
+            }
+            Err(failed(&input, "Message", "message not found in cached readable channels; use a link for an uncached/archived channel"))
         })
     }
 }
@@ -874,6 +1029,116 @@ pub fn parse_flag_values(
 mod tests {
     use super::*;
     use crate::model::GuildChannel;
+
+    #[test]
+    fn unicode_emoji_sequences_and_original_spelling() {
+        for input in ["😀", "👍🏽", "🇻🇳", "👨‍👩‍👧‍👦", "1️⃣", "❤️", "❤", "🏳️‍🌈"]
+        {
+            let emoji = UnicodeEmoji::parse(input).unwrap();
+            assert_eq!(emoji.as_str(), input);
+            assert_eq!(emoji.to_string(), input);
+            assert_eq!(
+                crate::model::ReactionType::from(emoji),
+                crate::model::ReactionType::Unicode(input.into())
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_emoji_rejects_custom_shortcodes_text_and_multiple_sequences() {
+        for input in [
+            "",
+            "hello",
+            "1",
+            ":smile:",
+            "<:smile:123>",
+            "<a:wave:123>",
+            "😀😀",
+            " 😀",
+            "😀 ",
+            "\u{200d}",
+            "\u{fe0f}",
+        ] {
+            assert!(UnicodeEmoji::parse(input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn shared_guild_user_matches_deduplicate_by_id() {
+        let mut first = crate::model::User::default();
+        first.id = UserId::new(7);
+        first.name = "same".into();
+        let mut found = None;
+        merge_user(&mut found, first.clone(), "same").unwrap();
+        merge_user(&mut found, first.clone(), "same").unwrap();
+        first.id = UserId::new(8);
+        assert!(merge_user(&mut found, first, "same").is_err());
+    }
+
+    fn readable_guild() -> (crate::model::Guild, GuildChannel, UserId) {
+        let mut guild = crate::model::Guild::default();
+        guild.id = GuildId::new(42);
+        guild.owner_id = UserId::new(99);
+        let bot = UserId::new(7);
+        let mut member = Member::default();
+        member.user.id = bot;
+        guild.members.insert(bot, member);
+        let mut role = Role::default();
+        role.id = RoleId::new(42);
+        role.permissions = crate::model::Permissions::VIEW_CHANNEL
+            | crate::model::Permissions::READ_MESSAGE_HISTORY;
+        guild.roles.insert(role.id, role);
+        let mut channel = GuildChannel::default();
+        channel.guild_id = guild.id;
+        channel.id = ChannelId::new(100);
+        channel.kind = serenity::model::channel::ChannelType::Text;
+        (guild, channel, bot)
+    }
+
+    #[test]
+    fn message_scan_excludes_denied_channels_and_unknown_members() {
+        use serenity::model::channel::{PermissionOverwrite, PermissionOverwriteType};
+        let (mut guild, mut channel, bot) = readable_guild();
+        assert!(readable_message_channel(&guild, &channel, bot));
+        channel.permission_overwrites.push(PermissionOverwrite {
+            allow: crate::model::Permissions::empty(),
+            deny: crate::model::Permissions::READ_MESSAGE_HISTORY,
+            kind: PermissionOverwriteType::Member(bot),
+        });
+        assert!(!readable_message_channel(&guild, &channel, bot));
+        guild.members.clear();
+        channel.permission_overwrites.clear();
+        assert!(!readable_message_channel(&guild, &channel, bot));
+    }
+
+    #[test]
+    fn message_scan_requires_thread_parent_and_private_membership() {
+        use serenity::model::channel::ChannelType;
+        let (mut guild, parent, bot) = readable_guild();
+        let mut thread = parent.clone();
+        thread.id = ChannelId::new(200);
+        thread.kind = ChannelType::PublicThread;
+        thread.parent_id = Some(parent.id);
+        assert!(!readable_message_channel(&guild, &thread, bot));
+        guild.channels.insert(parent.id, parent);
+        assert!(readable_message_channel(&guild, &thread, bot));
+        thread.kind = ChannelType::PrivateThread;
+        assert!(!readable_message_channel(&guild, &thread, bot));
+        thread.owner_id = Some(bot);
+        assert!(readable_message_channel(&guild, &thread, bot));
+    }
+
+    #[test]
+    fn voice_message_lookup_also_requires_connect() {
+        let (mut guild, mut channel, bot) = readable_guild();
+        channel.kind = serenity::model::channel::ChannelType::Voice;
+        assert!(!readable_message_channel(&guild, &channel, bot));
+        guild.roles.get_mut(&RoleId::new(42)).unwrap().permissions |=
+            crate::model::Permissions::CONNECT;
+        assert!(readable_message_channel(&guild, &channel, bot));
+        channel.kind = serenity::model::channel::ChannelType::Category;
+        assert!(!readable_message_channel(&guild, &channel, bot));
+    }
 
     #[test]
     fn user_names_ids_missing_and_ambiguous() {

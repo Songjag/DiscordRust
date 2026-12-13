@@ -81,8 +81,10 @@ pub use {serenity, songbird};
 
 /// Read an environment variable, returning a clear error if missing.
 ///
-/// ```rust,ignore
-/// Bot::new("!").run(env("DISCORD_TOKEN")?).await
+/// ```rust
+/// use discord::env;
+/// // This reads the process environment; it does not load configuration files.
+/// let _mode = env("APP_MODE").unwrap_or_else(|_| "development".to_owned());
 /// ```
 pub fn env(name: &str) -> crate::error::Result<String> {
     std::env::var(name)

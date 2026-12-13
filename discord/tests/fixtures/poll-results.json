@@ -1,0 +1,18 @@
+{
+  "question": {"text": "Lunch?"},
+  "answers": [
+    {"answer_id": 4, "poll_media": {"text": "Rice"}},
+    {"answer_id": 9, "poll_media": {"text": "Noodles"}},
+    {"answer_id": 15, "poll_media": {"emoji": {"name": "🍕"}}}
+  ],
+  "expiry": "2026-12-06T08:00:00Z",
+  "allow_multiselect": true,
+  "layout_type": 1,
+  "results": {
+    "is_finalized": true,
+    "answer_counts": [
+      {"id": 15, "count": 2, "me_voted": true},
+      {"id": 4, "count": 7, "me_voted": false}
+    ]
+  }
+}

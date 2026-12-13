@@ -32,6 +32,7 @@ pub enum CommandScope {
 #[derive(Debug, Default, Clone)]
 pub struct CommandTree {
     pub(crate) registration_owner: Option<std::sync::Arc<str>>,
+    translator: Option<super::Translator>,
     global_commands: HashMap<String, SlashCommand>,
     guild_commands: HashMap<GuildId, HashMap<String, SlashCommand>>,
     global_groups: HashMap<String, SlashCommandGroup>,
@@ -49,8 +50,20 @@ impl CommandTree {
         Self::default()
     }
 
+    /// Install or replace the catalog applied to metadata clones at each sync.
+    /// Static per-locale declarations take priority; registrations are not mutated.
+    pub fn set_translator(&mut self, translator: super::Translator) {
+        self.translator = Some(translator);
+    }
+
+    /// Remove the dynamic catalog; static attributes remain in use.
+    pub fn clear_translator(&mut self) {
+        self.translator = None;
+    }
+
     /// Register a standalone command; a group cannot use the same name/scope.
     pub fn add_command(&mut self, mut cmd: SlashCommand) -> Result<()> {
+        cmd.availability.validate()?;
         if self.contains_name(cmd.guild_id, &cmd.name) {
             return Err(duplicate(cmd.name));
         }
@@ -66,7 +79,7 @@ impl CommandTree {
         Ok(())
     }
 
-    /// Register a one-level group of slash commands.
+    /// Register a slash group, optionally containing one level of subgroups.
     pub fn add_group(&mut self, mut group: SlashCommandGroup) -> Result<()> {
         if self.contains_name(group.guild_id, &group.name) {
             return Err(duplicate(group.name));
@@ -86,6 +99,7 @@ impl CommandTree {
 
     /// Register a user or message menu in its own command-type namespace.
     pub fn add_context_menu(&mut self, mut menu: ContextMenuCommand) -> Result<()> {
+        menu.availability.validate()?;
         menu.cog_owner = self.registration_owner.clone();
         let key = (menu.name.clone(), menu.kind);
         match self.menus.entry(menu.guild_id).or_default().entry(key) {
@@ -214,6 +228,24 @@ impl CommandTree {
                     aliases: vec![],
                     guild_id: scope,
                 });
+                for subgroup in group.groups() {
+                    infos.push(CommandInfo {
+                        name: format!("{} {}", group.name, subgroup.name),
+                        kind: CommandKind::SlashGroup,
+                        description: Some(subgroup.description.clone()),
+                        aliases: vec![],
+                        guild_id: scope,
+                    });
+                    for cmd in subgroup.commands() {
+                        infos.push(CommandInfo {
+                            name: format!("{} {} {}", group.name, subgroup.name, cmd.name),
+                            kind: CommandKind::Slash,
+                            description: Some(cmd.description.clone()),
+                            aliases: vec![],
+                            guild_id: scope,
+                        });
+                    }
+                }
                 for cmd in group.commands() {
                     infos.push(CommandInfo {
                         name: format!("{} {}", group.name, cmd.name),
@@ -304,43 +336,86 @@ impl CommandTree {
     }
 
     fn definitions(&self, guild: Option<GuildId>) -> Definitions {
+        self.definitions_for(guild, guild.is_none())
+    }
+
+    fn definitions_for(&self, guild: Option<GuildId>, global_endpoint: bool) -> Definitions {
         let mut definitions = Definitions::new();
         match guild {
             Some(guild) => {
                 if let Some(commands) = self.guild_commands.get(&guild) {
-                    definitions.extend(
-                        commands.values().map(|command| {
-                            ((command.name.clone(), None), command.create_command())
-                        }),
-                    );
+                    definitions.extend(commands.values().map(|command| {
+                        ((command.name.clone(), None), {
+                            let mut command = command.clone();
+                            if let Some(catalog) = &self.translator {
+                                let path = command.name.clone();
+                                catalog.command(&mut command, &path);
+                            }
+                            if !global_endpoint {
+                                command.availability = super::CommandAvailability::default();
+                            }
+                            command.create_command()
+                        })
+                    }));
                 }
                 if let Some(groups) = self.guild_groups.get(&guild) {
-                    definitions.extend(
-                        groups
-                            .values()
-                            .map(|group| ((group.name.clone(), None), group.create_command())),
-                    );
+                    definitions.extend(groups.values().map(|group| {
+                        ((group.name.clone(), None), {
+                            let mut group = group.clone();
+                            if let Some(catalog) = &self.translator {
+                                let path = group.name.clone();
+                                catalog.group(&mut group, &path);
+                            }
+                            if !global_endpoint {
+                                group.availability = super::CommandAvailability::default();
+                            }
+                            group.create_command()
+                        })
+                    }));
                 }
             }
             None => {
-                definitions.extend(
-                    self.global_commands
-                        .values()
-                        .map(|command| ((command.name.clone(), None), command.create_command())),
-                );
-                definitions.extend(
-                    self.global_groups
-                        .values()
-                        .map(|group| ((group.name.clone(), None), group.create_command())),
-                );
+                definitions.extend(self.global_commands.values().map(|command| {
+                    ((command.name.clone(), None), {
+                        let mut command = command.clone();
+                        if let Some(catalog) = &self.translator {
+                            let path = command.name.clone();
+                            catalog.command(&mut command, &path);
+                        }
+                        if !global_endpoint {
+                            command.availability = super::CommandAvailability::default();
+                        }
+                        command.create_command()
+                    })
+                }));
+                definitions.extend(self.global_groups.values().map(|group| {
+                    ((group.name.clone(), None), {
+                        let mut group = group.clone();
+                        if let Some(catalog) = &self.translator {
+                            let path = group.name.clone();
+                            catalog.group(&mut group, &path);
+                        }
+                        if !global_endpoint {
+                            group.availability = super::CommandAvailability::default();
+                        }
+                        group.create_command()
+                    })
+                }));
             }
         }
         if let Some(menus) = self.menus.get(&guild) {
-            definitions.extend(
-                menus
-                    .values()
-                    .map(|menu| ((menu.name.clone(), Some(menu.kind)), menu.create_command())),
-            );
+            definitions.extend(menus.values().map(|menu| {
+                ((menu.name.clone(), Some(menu.kind)), {
+                    let mut menu = menu.clone();
+                    if let Some(catalog) = &self.translator {
+                        catalog.fill(&format!("{}.name", menu.name), &mut menu.name_localizations);
+                    }
+                    if !global_endpoint {
+                        menu.availability = super::CommandAvailability::default();
+                    }
+                    menu.create_command()
+                })
+            }));
         }
         definitions
     }
@@ -352,7 +427,7 @@ impl CommandTree {
         guild_sync: Option<GuildId>,
     ) -> Result<BTreeMap<Option<GuildId>, Vec<CreateCommand>>> {
         let mut targets = BTreeMap::new();
-        targets.insert(guild_sync, self.definitions(None));
+        targets.insert(guild_sync, self.definitions_for(None, guild_sync.is_none()));
         for guild in self
             .guild_commands
             .keys()
@@ -489,6 +564,238 @@ mod tests {
     use crate::ext::commands::Cooldown;
     use serenity::json::{from_value, json, to_value, Value};
     use std::sync::Arc;
+
+    #[test]
+    fn translator_syncs_commands_options_choices_with_static_priority_and_fallback() {
+        let command = SlashCommand::builder(
+            "pick",
+            "Choose a fruit",
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        )
+        .name_localized("vi", "static-pick")
+        .option(
+            SlashParameter::new::<String>("fruit", "Fruit")
+                .string_choice("Apple", "apple")
+                .choice_localized("Apple", "vi", "Static apple"),
+        )
+        .build();
+        let mut tree = CommandTree::new();
+        tree.add_command(command).unwrap();
+        let catalog = super::super::Translator::from_json(r#"{
+            "vi":{"pick.name":"dynamic-pick","pick.description":"Chọn quả","pick.fruit.name":"qua","pick.fruit.choices.Apple.name":"Dynamic apple"},
+            "fr":{"pick.name":"choisir","pick.fruit.choices.Apple.name":"Pomme"}
+        }"#).unwrap();
+        tree.set_translator(catalog);
+        let plan = tree.sync_plan(None).unwrap();
+        let wire = to_value(&plan[&None][0]).unwrap();
+        assert_eq!(wire["name"], "pick");
+        assert_eq!(wire["name_localizations"]["vi"], "static-pick");
+        assert_eq!(wire["name_localizations"]["fr"], "choisir");
+        assert_eq!(wire["description_localizations"]["vi"], "Chọn quả");
+        assert_eq!(wire["options"][0]["description"], "Fruit");
+        assert_eq!(wire["options"][0]["name_localizations"]["vi"], "qua");
+        assert_eq!(
+            wire["options"][0]["choices"][0]["name_localizations"]["vi"],
+            "Static apple"
+        );
+        assert_eq!(
+            wire["options"][0]["choices"][0]["name_localizations"]["fr"],
+            "Pomme"
+        );
+        assert!(tree
+            .get_command("pick")
+            .unwrap()
+            .description_localizations
+            .is_empty());
+        tree.clear_translator();
+        let plan = tree.sync_plan(None).unwrap();
+        let wire = to_value(&plan[&None][0]).unwrap();
+        assert!(wire["name_localizations"].get("fr").is_none());
+        assert_eq!(wire["name_localizations"]["vi"], "static-pick");
+    }
+
+    #[test]
+    fn translator_reaches_nested_groups_and_menus_on_guild_sync_too() {
+        let mut root = SlashCommandGroup::new("root", "Root");
+        root.add_group(group("nested")).unwrap();
+        let mut tree = CommandTree::new();
+        tree.add_group(root).unwrap();
+        tree.add_context_menu(ContextMenuCommand::new(
+            "Inspect",
+            ContextMenuKind::User,
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        ))
+        .unwrap();
+        tree.set_translator(super::super::Translator::from_json(r#"{"vi":{
+            "root.name":"goc","root.nested.description":"Nhóm con","root.nested.ping.name":"chao","Inspect.name":"Xem"
+        }}"#).unwrap());
+        let guild = GuildId::new(42);
+        let plan = tree.sync_plan(Some(guild)).unwrap();
+        let values: Vec<_> = plan[&Some(guild)]
+            .iter()
+            .map(|d| to_value(d).unwrap())
+            .collect();
+        let root = values.iter().find(|v| v["name"] == "root").unwrap();
+        assert_eq!(root["name_localizations"]["vi"], "goc");
+        assert_eq!(
+            root["options"][0]["description_localizations"]["vi"],
+            "Nhóm con"
+        );
+        assert_eq!(
+            root["options"][0]["options"][0]["name_localizations"]["vi"],
+            "chao"
+        );
+        assert!(values
+            .iter()
+            .any(|v| v["name_localizations"]["vi"] == "Xem"));
+    }
+
+    #[test]
+    fn nested_group_sync_and_route_preserve_leaf_pipeline_and_resolved_data() {
+        let mut child = leaf("echo");
+        child
+            .options
+            .push(SlashParameter::new::<String>("text", "Text"));
+        child
+            .checks
+            .push(crate::app_commands::checks::prelude::guild_only());
+        child.cog_before_invoke = Some(Arc::new(|_| Box::pin(async { Ok(()) })));
+        child.cog_after_invoke = Some(Arc::new(|_, _| Box::pin(async { Ok(()) })));
+        child.error_handler = Some(Arc::new(|_, _| Box::pin(async { Ok(()) })));
+        let callback = child.callback.clone();
+        let mut nested = SlashCommandGroup::new("nested", "Nested")
+            .cooldown(Cooldown::parse("1/60, per = user").unwrap());
+        let cooldown = nested.cooldown.clone().unwrap();
+        nested.add_command(child).unwrap();
+        let mut root = SlashCommandGroup::new("root", "Root");
+        root.add_group(nested).unwrap();
+        let mut tree = CommandTree::new();
+        tree.add_group(root).unwrap();
+        let sync = tree.sync_plan(None).unwrap();
+        let wire = to_value(&sync[&None][0]).unwrap();
+        assert_eq!(wire["options"][0]["type"], 2);
+        assert_eq!(wire["options"][0]["name"], "nested");
+        assert_eq!(wire["options"][0]["options"][0]["type"], 1);
+        assert_eq!(
+            wire["options"][0]["options"][0]["options"][0]["name"],
+            "text"
+        );
+        let mut data = payload(
+            "root",
+            json!([{"name":"nested","type":2,"options":[
+                {"name":"echo","type":1,"options":[{"name":"text","type":3,"value":"hello"}]}
+            ]}]),
+        );
+        let resolved = to_value(&data.resolved).unwrap();
+        let leaf = tree.route(None, &mut data).unwrap();
+        assert_eq!(data.name, "root nested echo");
+        assert_eq!(
+            data.options[0].value,
+            CommandDataOptionValue::String("hello".into())
+        );
+        assert_eq!(to_value(&data.resolved).unwrap(), resolved);
+        assert!(Arc::ptr_eq(&leaf.callback, &callback));
+        assert!(Arc::ptr_eq(leaf.cooldown.as_ref().unwrap(), &cooldown));
+        assert_eq!(leaf.checks.len(), 1);
+        assert!(
+            leaf.cog_before_invoke.is_some()
+                && leaf.cog_after_invoke.is_some()
+                && leaf.error_handler.is_some()
+        );
+        assert!(tree
+            .command_infos()
+            .iter()
+            .any(|c| c.name == "root nested echo"));
+        assert!(tree
+            .get_group("root")
+            .unwrap()
+            .get_command("nested echo")
+            .is_some());
+    }
+
+    #[test]
+    fn nested_groups_reject_duplicate_names_excess_depth_and_bad_payloads() {
+        let mut nested = group("nested");
+        let mut root = SlashCommandGroup::new("root", "Root");
+        root.add_group(nested.clone()).unwrap();
+        assert!(root.add_group(nested.clone()).is_err());
+        assert!(root.add_command(leaf("nested")).is_err());
+        nested.add_group(group("too-deep")).unwrap();
+        assert!(SlashCommandGroup::new("root", "Root")
+            .add_group(nested)
+            .is_err());
+        let mut tree = CommandTree::new();
+        tree.add_group(root).unwrap();
+        for options in [
+            json!([{"name":"nested","type":1,"options":[]}]),
+            json!([{"name":"nested","type":2,"options":[]}]),
+            json!([{"name":"nested","type":2,"options":[{"name":"absent","type":1,"options":[]}]}]),
+            json!([{"name":"nested","type":2,"options":[{"name":"ping","type":2,"options":[]}]}]),
+        ] {
+            let mut data = payload("root", options);
+            let before = to_value(&data).unwrap();
+            assert!(tree.route(None, &mut data).is_err());
+            assert_eq!(to_value(data).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn every_context_and_installation_type_syncs_only_on_global_endpoints() {
+        use crate::app_commands::{InstallationContext as Install, InteractionContext as Surface};
+        for (surface, expected) in [
+            (Surface::Guild, 0),
+            (Surface::BotDm, 1),
+            (Surface::PrivateChannel, 2),
+        ] {
+            let mut tree = CommandTree::new();
+            let cmd = SlashCommand::builder(
+                "surfaces",
+                "Surfaces",
+                Arc::new(|_| Box::pin(async { Ok(()) })),
+            )
+            .contexts(vec![surface])
+            .installation_types(vec![Install::Guild, Install::User])
+            .build();
+            tree.add_command(cmd).unwrap();
+            let global = tree.sync_plan(None).unwrap();
+            let wire = to_value(&global[&None][0]).unwrap();
+            assert_eq!(wire["contexts"], json!([expected]));
+            assert_eq!(wire["integration_types"], json!([0, 1]));
+            let guild = GuildId::new(42);
+            let dev = tree.sync_plan(Some(guild)).unwrap();
+            let wire = to_value(&dev[&Some(guild)][0]).unwrap();
+            assert!(wire.get("contexts").is_none() && wire.get("integration_types").is_none());
+        }
+        let mut tree = CommandTree::new();
+        assert!(tree
+            .add_command(
+                SlashCommand::builder("bad", "Bad", Arc::new(|_| Box::pin(async { Ok(()) })))
+                    .contexts(vec![])
+                    .build()
+            )
+            .is_err());
+        let mut root = group("root")
+            .contexts(vec![Surface::BotDm])
+            .installation_types(vec![Install::Guild]);
+        root.add_group(group("nested")).unwrap();
+        tree.add_group(root).unwrap();
+        let menu = ContextMenuCommand::new(
+            "Inspect",
+            ContextMenuKind::User,
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        )
+        .contexts(vec![Surface::PrivateChannel])
+        .installation_types(vec![Install::User]);
+        tree.add_context_menu(menu).unwrap();
+        let plan = tree.sync_plan(None).unwrap();
+        let payloads: Vec<_> = plan[&None].iter().map(|v| to_value(v).unwrap()).collect();
+        assert!(payloads
+            .iter()
+            .any(|v| v["name"] == "Inspect" && v["integration_types"] == json!([1])));
+        assert!(payloads
+            .iter()
+            .any(|v| v["name"] == "root" && v["contexts"] == json!([1])));
+    }
 
     #[test]
     fn clear_targets_cover_global_and_sync_guild() {
@@ -816,5 +1123,45 @@ mod tests {
             .unwrap();
         assert!(own.check(user, channel, None).await.is_err());
         assert!(fallback.check(user, channel, None).await.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    use crate::app_commands::{InstallationContext, InteractionContext, SlashParameter};
+    use std::sync::Arc;
+
+    #[test]
+    fn parity_fixture_slash_sync() {
+        let input: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/parity/slash.input.json"))
+                .unwrap();
+        let text = |key: &str| input[key].as_str().unwrap();
+        let leaf = SlashCommand::builder(
+            text("leaf"),
+            text("leaf_description"),
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        )
+        .option(
+            SlashParameter::new::<String>(text("parameter"), text("parameter_description"))
+                .string_choice(text("choice_label"), text("choice_value")),
+        )
+        .build();
+        let mut group = SlashCommandGroup::new(text("group"), text("group_description"));
+        group.add_command(leaf).unwrap();
+        let mut root = SlashCommandGroup::new(text("root"), text("root_description"))
+            .contexts(vec![InteractionContext::Guild, InteractionContext::BotDm])
+            .installation_types(vec![InstallationContext::Guild, InstallationContext::User]);
+        root.add_group(group).unwrap();
+        let mut tree = CommandTree::new();
+        tree.add_group(root).unwrap();
+        let plan = tree.sync_plan(None).unwrap();
+        let actual = serde_json::to_value(&plan[&None][0]).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/parity/slash.expected.json"
+        ))
+        .unwrap();
+        assert_eq!(actual, expected);
     }
 }

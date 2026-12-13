@@ -602,8 +602,9 @@ impl Context {
     // ── Forum posts ──
 
     /// Create a post (thread) in a forum channel. Requires
-    /// CREATE_PUBLIC_THREADS / SEND_MESSAGES_IN_THREADS on
-    /// Discord's side.
+    /// SEND_MESSAGES in the forum parent (CREATE_PUBLIC_THREADS is ignored by
+    /// Discord for forum posts). Tags must exist in that forum; moderated tags
+    /// may require MANAGE_THREADS. Commands must authorize their invoker too.
     pub async fn create_forum_post(
         &self,
         forum_channel_id: ChannelId,
@@ -613,7 +614,12 @@ impl Context {
         forum_channel_id
             .create_forum_post(self.extras_cache_http(), options.build())
             .await
-            .map_err(|e| extras_error(e, "CREATE_PUBLIC_THREADS"))
+            .map_err(|e| {
+                extras_error(
+                    e,
+                    "SEND_MESSAGES in the forum; check tags and channel access",
+                )
+            })
     }
 
     // ── Bulk ban & prune ──
@@ -697,6 +703,20 @@ mod tests {
         assert!(ForumPostOptions::new("Title", "x".repeat(2001))
             .validate()
             .is_err());
+    }
+
+    #[test]
+    fn forum_post_preserves_tags_and_initial_message() {
+        let payload = serde_json::to_value(
+            ForumPostOptions::new("Title", "Body")
+                .add_tag(ForumTagId::new(42))
+                .slowmode_seconds(10)
+                .build(),
+        )
+        .unwrap();
+        assert_eq!(payload["applied_tags"], serde_json::json!(["42"]));
+        assert_eq!(payload["message"]["content"], "Body");
+        assert_eq!(payload["rate_limit_per_user"], 10);
     }
 
     #[test]

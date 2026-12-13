@@ -7,20 +7,19 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```rust
+//! use discord::ui::{Button, ButtonStyle, View};
 //! let mut view = View::new();
 //! view.add_item(
-//!     Button::new("yes")
-//!         .label("Yes")
-//!         .style(ButtonStyle::Success)
+//!     Button::new("yes").label("Yes").style(ButtonStyle::Success)
 //!         .on_click(|i| async move { i.respond("You said yes!").await }),
 //! );
 //! view.add_item(
-//!     Button::new("no")
-//!         .label("No")
-//!         .style(ButtonStyle::Danger)
+//!     Button::new("no").label("No").style(ButtonStyle::Danger)
 //!         .on_click(|i| async move { i.respond("You said no!").await }),
 //! );
+//! assert!(view.get_item("yes").is_some());
+//! assert!(view.get_item("no").is_some());
 //! ```
 
 use std::collections::HashMap;

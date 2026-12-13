@@ -250,6 +250,8 @@ struct CmdAttrs {
     max_concurrency: Option<u32>,
     concurrency_per: Option<String>,
     concurrency_wait: bool,
+    contexts: Option<Vec<String>>,
+    installation_types: Option<Vec<String>>,
 }
 
 /// Locale codes Discord accepts for command/option localizations.
@@ -361,6 +363,25 @@ fn max_concurrency_call(
     quote!(.max_concurrency(::discord::ext::commands::MaxConcurrency::new(#number).per(::discord::ext::commands::ConcurrencyScope::#per).wait(#wait) #key))
 }
 
+fn availability_call(
+    contexts: &Option<Vec<String>>,
+    installation_types: &Option<Vec<String>>,
+) -> proc_macro2::TokenStream {
+    let contexts = contexts.as_ref().map(|values| {
+        let variants = values.iter().map(|value| match value.as_str() {
+            "guild" => quote!(Guild),
+            "bot_dm" => quote!(BotDm),
+            _ => quote!(PrivateChannel),
+        });
+        quote!(.contexts(vec![#(::discord::app_commands::InteractionContext::#variants),*]))
+    });
+    let installations = installation_types.as_ref().map(|values| {
+        let variants = values.iter().map(|value| if value == "guild" { quote!(Guild) } else { quote!(User) });
+        quote!(.installation_types(vec![#(::discord::app_commands::InstallationContext::#variants),*]))
+    });
+    quote!(#contexts #installations)
+}
+
 fn parse_cmd_attrs(attr: &proc_macro2::TokenStream) -> CmdAttrs {
     let relexed = attr
         .to_string()
@@ -393,6 +414,51 @@ fn parse_cmd_attrs(attr: &proc_macro2::TokenStream) -> CmdAttrs {
                         }) = &nv.value
                         {
                             out.description = Some(s.value());
+                        }
+                    }
+                    Some("contexts") | Some("installation_types") => {
+                        let allowed: &[&str] = if key.as_deref() == Some("contexts") {
+                            &["guild", "bot_dm", "private_channel"]
+                        } else {
+                            &["guild", "user"]
+                        };
+                        let parsed = if let Expr::Array(array) = &nv.value {
+                            array
+                                .elems
+                                .iter()
+                                .map(|expr| {
+                                    let value = if let Expr::Lit(ExprLit {
+                                        lit: Lit::Str(value),
+                                        ..
+                                    }) = expr
+                                    {
+                                        value.value()
+                                    } else {
+                                        return Err("context entries must be strings".to_owned());
+                                    };
+                                    if allowed.contains(&value.as_str()) {
+                                        Ok(value)
+                                    } else {
+                                        Err(format!("invalid command context: {value}"))
+                                    }
+                                })
+                                .collect::<Result<Vec<_>, String>>()
+                        } else {
+                            Err("contexts/installation_types require an array of strings".into())
+                        };
+                        match parsed {
+                            Ok(values) if !values.is_empty() => {
+                                if key.as_deref() == Some("contexts") {
+                                    out.contexts = Some(values);
+                                } else {
+                                    out.installation_types = Some(values);
+                                }
+                            }
+                            Ok(_) => {
+                                out.localization_error =
+                                    Some("command contexts must not be empty".into())
+                            }
+                            Err(message) => out.localization_error = Some(message),
                         }
                     }
                     Some("name_localizations") => {
@@ -1222,6 +1288,7 @@ pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
         quote! {}
     };
     let app_checks = build_app_checks(&attrs.check, &attrs.app_check);
+    let availability_call = availability_call(&attrs.contexts, &attrs.installation_types);
     let localizations_call = {
         let name_pairs = attrs
             .name_localizations
@@ -1306,6 +1373,7 @@ pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
             #cooldown
             #error_handler
             #localizations_call
+            #availability_call
             #max_concurrency_call
             .build()
         }
@@ -1319,6 +1387,7 @@ pub fn context_menu(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut func = parse_macro_input!(item as ItemFn);
     let mut name = None;
     let mut kind = None;
+    let mut menu_availability = CmdAttrs::default();
     let mut name_localizations: Vec<(String, String)> = Vec::new();
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("name") && name.is_none() {
@@ -1330,6 +1399,19 @@ pub fn context_menu(attr: TokenStream, item: TokenStream) -> TokenStream {
                 "message" => quote!(Message),
                 _ => return Err(syn::Error::new_spanned(value, "expected user or message")),
             });
+        } else if meta.path.is_ident("contexts") || meta.path.is_ident("installation_types") {
+            let expr: Expr = meta.value()?.parse()?;
+            let key = &meta.path;
+            let parsed = parse_cmd_attrs(&quote!(#key = #expr));
+            if let Some(error) = parsed.localization_error {
+                return Err(meta.error(error));
+            }
+            if parsed.contexts.is_some() {
+                menu_availability.contexts = parsed.contexts;
+            }
+            if parsed.installation_types.is_some() {
+                menu_availability.installation_types = parsed.installation_types;
+            }
         } else if meta.path.is_ident("name_localizations") {
             let text = meta.value()?.parse::<syn::LitStr>()?.value();
             name_localizations =
@@ -1360,6 +1442,10 @@ pub fn context_menu(attr: TokenStream, item: TokenStream) -> TokenStream {
         .iter()
         .map(|(locale, text)| quote!(.name_localized(#locale, #text)))
         .collect();
+    let availability_call = availability_call(
+        &menu_availability.contexts,
+        &menu_availability.installation_types,
+    );
     let constructor = func.sig.ident.clone();
     let vis = func.vis.clone();
     let inner = quote::format_ident!("__{}_context_menu", constructor);
@@ -1374,6 +1460,7 @@ pub fn context_menu(attr: TokenStream, item: TokenStream) -> TokenStream {
                 ::std::sync::Arc::new(|ctx| Box::pin(#inner(ctx))),
             )
             #(#name_localized_calls)*
+            #availability_call
         }
     }
     .into()
@@ -1425,6 +1512,7 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
         quote! {}
     };
     let app_checks = build_app_checks(&attrs.check, &attrs.app_check);
+    let availability_call = availability_call(&attrs.contexts, &attrs.installation_types);
     let localizations_call = {
         let name_pairs = attrs
             .name_localizations
@@ -1523,6 +1611,7 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
             #cooldown
             #error_handler
             #localizations_call
+            #availability_call
             #max_concurrency_call
             .build()
         }
@@ -2831,6 +2920,8 @@ fn cog_impl_logic(input: ItemImpl, group: Option<&str>) -> proc_macro2::TokenStr
                 });
                 let cooldown =
                     build_check_cooldown_with_key(&None, &attrs.cooldown, hybrid_key.as_ref());
+                let availability_call =
+                    availability_call(&attrs.contexts, &attrs.installation_types);
                 let localizations_call = {
                     let name_pairs = attrs
                         .name_localizations
@@ -2854,7 +2945,7 @@ fn cog_impl_logic(input: ItemImpl, group: Option<&str>) -> proc_macro2::TokenStr
                                     __cog.#name(ctx, #(#extra_names),*).await
                                 })
                             }),
-                        ) #(#options)* #guild_only #app_checks #cooldown #error_handler #builder_hooks #localizations_call #max_concurrency_call .build())?;
+                        ) #(#options)* #guild_only #app_checks #cooldown #error_handler #builder_hooks #localizations_call #availability_call #max_concurrency_call .build())?;
                     }
                 });
             }
@@ -3558,6 +3649,27 @@ mod tests {
                 async fn scheduled(_state: Arc<BotState>) -> Result<()> { Ok(()) }
             },
         )
+    }
+
+    #[test]
+    fn context_attributes_validate_and_generate_typed_builder_calls() {
+        let attrs = parse_cmd_attrs(&quote!(
+            contexts = ["guild", "bot_dm", "private_channel"],
+            installation_types = ["guild", "user"]
+        ));
+        assert!(attrs.localization_error.is_none());
+        let calls = availability_call(&attrs.contexts, &attrs.installation_types).to_string();
+        for variant in ["Guild", "BotDm", "PrivateChannel", "User"] {
+            assert!(calls.contains(variant));
+        }
+        for input in [
+            quote!(contexts = []),
+            quote!(contexts = ["invalid"]),
+            quote!(installation_types = ["bot_dm"]),
+            quote!(contexts = "guild"),
+        ] {
+            assert!(parse_cmd_attrs(&input).localization_error.is_some());
+        }
     }
 
     #[test]

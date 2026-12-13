@@ -1,0 +1,12 @@
+{
+  "root": "demo",
+  "root_description": "Demo",
+  "group": "nested",
+  "group_description": "Nested",
+  "leaf": "echo",
+  "leaf_description": "Echo",
+  "parameter": "text",
+  "parameter_description": "Text",
+  "choice_label": "Hi",
+  "choice_value": "hi"
+}

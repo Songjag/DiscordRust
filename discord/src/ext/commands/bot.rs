@@ -5,15 +5,27 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```rust
 //! use discord::prelude::*;
 //!
-//! #[tokio::main]
+//! #[command]
+//! async fn ping(ctx: Context) -> Result<()> { ctx.respond("Pong!").await }
+//!
+//! struct UtilityCog;
+//! #[cog]
+//! impl UtilityCog {
+//!     #[command]
+//!     async fn hello(&self, ctx: Context) -> Result<()> { ctx.respond("Hello!").await }
+//! }
+//!
+//! #[tokio::main(flavor = "current_thread")]
 //! async fn main() -> Result<()> {
 //!     let mut bot = Bot::new("!");
 //!     bot.add_command(ping()).await?;
 //!     bot.add_cog(UtilityCog).await?;
-//!     bot.run(env("DISCORD_TOKEN")?).await
+//!     assert!(bot.get_command("ping").await.is_some());
+//!     // To connect in your application: bot.run(env("DISCORD_TOKEN")?).await?;
+//!     Ok(())
 //! }
 //! ```
 
@@ -646,19 +658,14 @@ impl Bot {
                     lines.sort();
                     lines.dedup();
                     drop(registry);
-                    // Keep each message within Discord's 2000-character limit.
-                    let mut chunk = String::from("**Commands**\n");
+                    let mut content = String::from("**Commands**\n");
                     for line in lines {
-                        let line: String = line.chars().take(1800).collect();
-                        if chunk.chars().count() + line.chars().count() + 1 > 1900 {
-                            ctx.send(std::mem::take(&mut chunk)).await?;
-                        }
-                        chunk.push_str(&line);
-                        chunk.push('\n');
+                        content.extend(line.chars().take(1800));
+                        content.push('\n');
                     }
-                    if !chunk.is_empty() {
-                        ctx.send(chunk).await?;
-                    }
+                    let pages = crate::ui::Paginator::from_lines([content], 1900)?
+                        .for_user(ctx.author_id());
+                    ctx.send_paginator(pages).await?;
                     Ok(())
                 })
             }),
@@ -725,6 +732,12 @@ impl Bot {
         menu: crate::app_commands::ContextMenuCommand,
     ) -> Result<()> {
         self.tree.add_context_menu(menu)
+    }
+
+    /// Set dynamic command/option/choice translations used at synchronization.
+    /// Static declarations retain priority for each locale.
+    pub fn set_translator(&mut self, translator: crate::app_commands::Translator) {
+        self.tree.set_translator(translator);
     }
 
     /// Direct access to the slash command tree.
@@ -960,7 +973,7 @@ impl Bot {
             mention_prefix: self.mention_prefix,
             owner_ids: self.owner_ids.clone(),
             guild_sync: self.guild_sync,
-            state: OnceCell::new(),
+            state: Arc::new(OnceCell::new()),
             synced: AtomicBool::new(false),
             global_checks: self.global_checks.clone(),
             before_invoke: self.before_invoke.clone(),
@@ -982,8 +995,10 @@ impl Bot {
             task_signal: task_signal.clone(),
         };
 
+        let event_state = dispatcher.state.clone();
         let raw_forwarder = RawEventForwarder {
             user_event_handler: dispatcher.user_event_handler.clone(),
+            state: event_state.clone(),
         };
         let mut builder = serenity::Client::builder(token.as_ref().trim(), intents)
             .event_handler(dispatcher)
@@ -1024,6 +1039,9 @@ impl Bot {
         // A terminal error from one shard must also close its siblings.
         shards.shutdown_all().await;
         self.gateway.finish().await;
+        if let Some(state) = event_state.get() {
+            state.close_waiters();
+        }
         let _ = task_shutdown.send(true);
         for task in &task_cleanup {
             task.detach(&task_signal).await;
@@ -1074,11 +1092,15 @@ fn default_error_reply(err: &Error, command: &str) -> Option<String> {
 /// they cannot ride on the Dispatcher's `EventHandler` impl.
 struct RawEventForwarder {
     user_event_handler: Option<Arc<dyn GatewayEventHandler>>,
+    state: Arc<OnceCell<Arc<BotState>>>,
 }
 
 #[async_trait]
 impl serenity::client::RawEventHandler for RawEventForwarder {
     async fn raw_event(&self, ctx: serenity::client::Context, event: crate::model::GatewayEvent) {
+        if let Some(state) = self.state.get() {
+            state.events.dispatch(&event);
+        }
         if let Some(handler) = &self.user_event_handler {
             handler.raw_event(ctx, event).await;
         }
@@ -1099,7 +1121,7 @@ struct Dispatcher {
     owner_ids: Vec<UserId>,
     guild_sync: Option<GuildId>,
     /// Built lazily from the first event's serenity context.
-    state: OnceCell<Arc<BotState>>,
+    state: Arc<OnceCell<Arc<BotState>>>,
     /// Slash commands are synced once, not on every reconnect.
     synced: AtomicBool,
     /// Global checks
@@ -2745,7 +2767,7 @@ mod tests {
             mention_prefix: true,
             owner_ids: vec![],
             guild_sync: None,
-            state: OnceCell::new(),
+            state: Arc::new(OnceCell::new()),
             synced: AtomicBool::new(false),
             global_checks: Vec::new(),
             before_invoke: None,

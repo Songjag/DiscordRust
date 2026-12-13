@@ -1,0 +1,16 @@
+{
+  "title": "Status",
+  "description": "Ready",
+  "color": 1193046,
+  "fields": [
+    {
+      "name": "mode",
+      "value": "Rust",
+      "inline": true
+    }
+  ],
+  "footer": {
+    "text": "Fixture"
+  },
+  "type": "rich"
+}

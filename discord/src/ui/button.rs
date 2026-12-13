@@ -4,13 +4,15 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```rust
+//! use discord::ui::{Button, ButtonStyle};
 //! let btn = Button::new("confirm")
 //!     .label("Confirm")
 //!     .style(ButtonStyle::Success)
 //!     .on_click(|interaction| async move {
 //!         interaction.respond("Confirmed!").await
 //!     });
+//! assert_eq!(btn.custom_id, "confirm");
 //! ```
 
 use std::future::Future;

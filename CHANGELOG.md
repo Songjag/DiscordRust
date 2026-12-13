@@ -1,11 +1,36 @@
 # Changelog
 
 Notable changes are grouped here from the implementation and verification history
-in FIXES.md (Đợt 1–10). Version 0.1.0 is being prepared; no release date is set.
+in FIXES.md (Đợt 1–11). Version 0.1.0 is being prepared; no release date is set.
 
 ## [Unreleased]
 
 ### Added
+
+- Part 15: four paired payload contract fixtures, ten repaired offline doctests
+  (no ignored examples), a matching embed demo, and reconciled parity documentation.
+- Part 15: poll result snapshots with unknown/finalized tallies and paginated
+  answer voters, including a fixture and `!poll-results` demo.
+- Part 15: Unicode emoji prefix converter, permission-aware guild message-ID
+  lookup and shared-guild user-name lookup from DMs, with demos.
+- Part 15: local Context attachment-size checks using interaction/guild limits,
+  bounded buffered reads, and a small/over-limit file demo.
+- Part 15: combined author/content/time purge filters with bounded history scans,
+  private threads, and demos/tests for the existing tagged forum-post API.
+- Part 15: webhook thread/file sending and bot-authenticated create/fetch/edit/
+  delete helpers with redacted metadata and `!webhook-thread` demo.
+- Part 15: validated voice/external scheduled-event editing, paged subscriber
+  lists and optional server counts; `!event-edit` demo.
+- Part 15: dynamic Translator maps/JSON catalogs applied at sync to commands,
+  nested groups, options, choices and menus, with static priority and missing-key fallback.
+
+- Part 15: nested slash subcommand groups with preserved leaf invocation pipeline;
+  installation and interaction context attributes/builders with correct global-only sync.
+
+- Part 15: general typed gateway waiters with synchronous filters, timeout,
+  cancellation and shutdown cleanup; `!wait-edit` demo.
+- Part 15: reusable Unicode-safe text paginator, owner-restricted navigation and
+  view timeout cleanup; default help now uses buttons; `!pages` demo.
 
 - Part 14: fixed-time task lists with IANA time zones (`times`/`timezone`),
   explicit DST handling, schedule previews, and the `!task-times` demo.

@@ -3,7 +3,10 @@
 //! Mirrors `discord.app_commands` from discord.py.
 
 pub mod autocomplete;
+mod availability;
 pub use autocomplete::{AutocompleteChoice, AutocompleteValue, IntoAutocompleteChoices};
+pub(crate) use availability::CommandAvailability;
+pub use availability::{InstallationContext, InteractionContext};
 pub mod checks;
 pub mod command;
 pub mod context;
@@ -14,6 +17,8 @@ pub mod group;
 pub mod params;
 pub use params::{SlashArgument, SlashOptionKind, SlashParameter};
 pub mod transformer;
+pub mod translator;
+pub use translator::Translator;
 pub mod tree;
 
 pub use checks::{AppCheck, BoxedAppCheck};

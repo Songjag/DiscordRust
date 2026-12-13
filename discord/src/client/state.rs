@@ -27,6 +27,7 @@ pub struct BotState {
     pub ui: crate::ui::runtime::UiRuntime,
     pub(crate) messages: Arc<super::waiters::Waiters<crate::model::Message>>,
     pub(crate) reactions: Arc<super::waiters::Waiters<crate::model::Reaction>>,
+    pub(crate) events: Arc<super::waiters::Waiters<crate::model::GatewayEvent>>,
     pub(crate) voice: Option<Arc<crate::voice::VoiceManager>>,
     pub(crate) gateway: super::telemetry::GatewayTelemetry,
 }
@@ -42,6 +43,7 @@ impl BotState {
             ui: crate::ui::runtime::UiRuntime::default(),
             messages: Arc::default(),
             reactions: Arc::default(),
+            events: Arc::default(),
             voice: None,
             gateway: super::telemetry::GatewayTelemetry::default(),
         }
@@ -84,6 +86,36 @@ impl BotState {
     ) -> impl std::future::Future<Output = crate::error::Result<crate::model::Reaction>> + Send + '_
     {
         self.reactions.wait(check, timeout)
+    }
+
+    /// Observe any typed gateway event matching `check`, without consuming it.
+    ///
+    /// Includes message edits/deletes, reaction removal, member join/leave and
+    /// component/modal interactions via [`crate::model::GatewayEvent`]. Only
+    /// events delivered by the configured intents can be observed. Registration
+    /// is immediate: call before sending a prompt. Dropping the returned future
+    /// cancels it; timeout and bot shutdown also remove registrations. Filters
+    /// must be short and nonblocking. Interaction observers do not acknowledge
+    /// or replace the normal command/view/modal handler.
+    pub fn wait_for(
+        &self,
+        check: impl Fn(&crate::model::GatewayEvent) -> bool + Send + Sync + 'static,
+        timeout: std::time::Duration,
+    ) -> impl std::future::Future<Output = crate::error::Result<crate::model::GatewayEvent>> + Send + '_
+    {
+        self.events.wait(check, timeout)
+    }
+
+    pub(crate) fn close_waiters(&self) {
+        self.messages.close();
+        self.reactions.close();
+        self.events.close();
+    }
+
+    pub(crate) fn reopen_waiters(&self) {
+        self.messages.reopen();
+        self.reactions.reopen();
+        self.events.reopen();
     }
 
     /// Returns `true` if `user_id` is in the configured owner list.

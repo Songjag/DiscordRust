@@ -41,6 +41,14 @@ macro_rules! interaction_call {
 }
 
 impl ContextInteraction {
+    pub(crate) fn attachment_size_limit(&self) -> u32 {
+        match self {
+            Self::Command(i) => i.attachment_size_limit,
+            Self::Component(i) => i.attachment_size_limit,
+            Self::Modal(i) => i.attachment_size_limit,
+        }
+    }
+
     pub(crate) fn user(&self) -> &User {
         match self {
             Self::Command(i) => &i.user,

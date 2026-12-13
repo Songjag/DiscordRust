@@ -175,6 +175,22 @@ impl SlashParameter {
         }
     }
 
+    pub(crate) fn translate(&mut self, catalog: &super::Translator, path: &str) {
+        catalog.fill(&format!("{path}.name"), &mut self.name_localizations);
+        catalog.fill(
+            &format!("{path}.description"),
+            &mut self.description_localizations,
+        );
+        for choice in &mut self.choices {
+            let (label, locales) = match choice {
+                StaticChoice::String(label, _, locales)
+                | StaticChoice::Integer(label, _, locales)
+                | StaticChoice::Number(label, _, locales) => (label, locales),
+            };
+            catalog.fill(&format!("{path}.choices.{label}.name"), locales);
+        }
+    }
+
     pub(crate) fn create_option(&self) -> CreateCommandOption {
         let mut option =
             CreateCommandOption::new(self.discord_kind(), &self.name, &self.description)

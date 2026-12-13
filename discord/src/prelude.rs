@@ -1,7 +1,9 @@
 //! Convenience re-exports for typical bot code.
 //!
-//! ```rust,ignore
+//! ```rust
 //! use discord::prelude::*;
+//! let _bot = Bot::new("!");
+//! let _embed = Embed::new().title("Pong!").color(Color::GREEN);
 //! ```
 //!
 //! Per DESIGN.md, the prelude contains exactly the user-facing API: `Bot`,
@@ -19,8 +21,9 @@ pub use crate::ext::tasks::TaskLoop;
 
 // ── Context ────────────────────────────────────────────────────────────────────
 pub use crate::ext::commands::Context;
+pub use crate::ui::Paginator;
 pub use crate::voice::VoiceCall;
-pub use crate::webhook::Webhook;
+pub use crate::webhook::{Webhook, WebhookEdit, WebhookInfo};
 
 // ── Gateway intents ───────────────────────────────────────────────────────────
 pub use crate::gateway::Intents;
@@ -30,13 +33,14 @@ pub use crate::model::{Activity, Color, Embed, Status};
 
 // ── Common model types ────────────────────────────────────────────────────────
 pub use crate::model::{
-    Attachment, AuditLogAction, AuditLogEntry, AuditLogEntryId, AutoModActionExecution,
+    AnswerId, Attachment, AuditLogAction, AuditLogEntry, AuditLogEntryId, AutoModActionExecution,
     AutoModRule, BulkBanResponse, Channel, ChannelId, CommandPermissions, CurrentUser, Emoji,
     Entitlement, ForumTagId, GatewayEvent, Guild, GuildId, Integration, IntegrationId, Invite,
     KeywordPresetType, Member, Message, Permissions, Presence, RichInvite, Role, RoleId, RuleId,
-    ScheduledEvent, ScheduledEventId, ScheduledEventKind, SoundId, Soundboard, StageInstance,
-    Sticker, StickerId, ThreadMember, Timestamp, Typing, User, UserId,
+    ScheduledEvent, ScheduledEventId, ScheduledEventKind, ScheduledEventUser, SoundId, Soundboard,
+    StageInstance, Sticker, StickerId, ThreadMember, Timestamp, Typing, User, UserId,
 };
+pub use crate::model::{PollAnswerResult, PollSnapshot};
 
 // ── Guild administration ──────────────────────────────────────────────────────
 pub use crate::ext::commands::{
@@ -50,6 +54,8 @@ pub use crate::ext::commands::{
 };
 
 // ── Giới hạn chạy đồng thời ──────────────────────────────────────────────────
+pub use crate::ext::commands::PurgeFilter;
+pub use crate::ext::commands::UnicodeEmoji;
 pub use crate::ext::commands::{ConcurrencyScope, MaxConcurrency};
 
 // ── Duration (re-export from std) ──────────────────────────────────────────────

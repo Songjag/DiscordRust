@@ -68,10 +68,12 @@ impl Client {
     ///
     /// This future runs until the bot is shut down.
     pub async fn run(&mut self) -> Result<()> {
+        self.state.reopen_waiters();
         self.state.gateway.begin(&self.inner.shard_manager).await;
         let result = self.shards.run(&mut self.inner, &self.state.gateway).await;
         self.inner.shard_manager.shutdown_all().await;
         self.state.gateway.finish().await;
+        self.state.close_waiters();
         result
     }
 

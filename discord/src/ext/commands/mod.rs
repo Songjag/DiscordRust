@@ -16,10 +16,13 @@ pub mod errors;
 pub mod group;
 pub mod guild_admin;
 pub mod inspection;
+pub mod purge;
+pub mod uploads;
 pub use guild_admin::{
     AutoModAction, AutoModRuleBuilder, AutoModTrigger, ChannelOptions, ChannelOverwrite,
     EditChannelOptions, OverwriteTarget, RoleOptions,
 };
+pub use purge::PurgeFilter;
 pub mod extras;
 pub use extras::{
     AuditLogQuery, EditSoundboardOptions, ForumPostOptions, InviteOptions, SoundboardOptions,
@@ -37,6 +40,7 @@ pub use context::{Context, IntoSend, SendValue};
 pub use converter::{parse_flag_values, PrefixArguments};
 pub use converter::{
     rest_after, tokenize, Converter, FlagArguments, Literal, LiteralValues, PartialMessage,
+    UnicodeEmoji,
 };
 pub use cooldown::{Cooldown, CooldownType};
 pub use errors::CommandResult;

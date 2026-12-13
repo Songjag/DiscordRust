@@ -7,6 +7,7 @@ pub mod components_v2;
 pub mod dynamic;
 pub mod item;
 pub mod modal;
+pub mod paginator;
 pub mod runtime;
 pub mod select;
 pub mod view;
@@ -19,6 +20,7 @@ pub use components_v2::{
 pub use dynamic::{DynamicItem, DynamicMatch};
 pub use item::Item;
 pub use modal::{Modal, TextInput, TextInputStyle};
+pub use paginator::Paginator;
 pub use runtime::{InteractiveView, ModalForm, ModalHandler, ViewHandle};
 pub use select::{Select, SelectOption};
 pub use view::View;

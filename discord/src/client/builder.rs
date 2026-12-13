@@ -10,12 +10,25 @@ use crate::model::UserId;
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// let client = ClientBuilder::new()
-///     .token(std::env::var("DISCORD_TOKEN")?)
-///     .intents(Intents::GUILDS | Intents::GUILD_MESSAGES)
-///     .build()
-///     .await?;
+/// ```rust
+/// use discord::client::{Client, ClientBuilder};
+/// use discord::gateway::{EventHandler, Intents};
+/// use discord::prelude::Result;
+/// struct Handler;
+/// impl EventHandler for Handler {}
+/// # async fn connect(token: String) -> Result<()> {
+/// let builder = ClientBuilder::new()
+///     .token(token)
+///     .intents(Intents::GUILDS | Intents::GUILD_MESSAGES);
+/// let mut client = Client::build(builder, Handler).await?;
+/// client.run().await
+/// # }
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<()> {
+/// // Missing-token validation runs offline, before creating an HTTP client.
+/// assert!(Client::build(ClientBuilder::new(), Handler).await.is_err());
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Default)]
 pub struct ClientBuilder {
@@ -75,13 +88,20 @@ impl ClientBuilder {
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// let bot = BotBuilder::new()
-///     .token(std::env::var("DISCORD_TOKEN")?)
-///     .prefix("!")
-///     .intents(Intents::GUILDS | Intents::GUILD_MESSAGES | Intents::MESSAGE_CONTENT)
-///     .build()
-///     .await?;
+/// ```rust
+/// use discord::client::BotBuilder;
+/// use discord::prelude::*;
+/// #[tokio::main(flavor = "current_thread")]
+/// async fn main() -> Result<()> {
+///     let bot = BotBuilder::new()
+///         .token("replace-with-your-bot-token")
+///         .prefix("!")
+///         .intents(Intents::GUILDS | Intents::GUILD_MESSAGES | Intents::MESSAGE_CONTENT)
+///         .build().await?;
+///     assert!(bot.commands().await.is_empty());
+///     // Building config does not connect; use bot.run(...) in your application.
+///     Ok(())
+/// }
 /// ```
 #[derive(Default)]
 pub struct BotBuilder {

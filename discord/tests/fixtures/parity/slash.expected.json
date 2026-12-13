@@ -1,0 +1,66 @@
+{
+  "name": "demo",
+  "name_localizations": {},
+  "description": "Demo",
+  "description_localizations": {},
+  "options": [
+    {
+      "type": 2,
+      "name": "nested",
+      "description": "Nested",
+      "required": false,
+      "choices": [],
+      "options": [
+        {
+          "type": 1,
+          "name": "echo",
+          "description": "Echo",
+          "required": false,
+          "choices": [],
+          "options": [
+            {
+              "type": 3,
+              "name": "text",
+              "description": "Text",
+              "required": true,
+              "choices": [
+                {
+                  "name": "Hi",
+                  "value": "hi"
+                }
+              ],
+              "options": [],
+              "channel_types": [],
+              "min_value": null,
+              "max_value": null,
+              "min_length": null,
+              "max_length": null,
+              "autocomplete": false
+            }
+          ],
+          "channel_types": [],
+          "min_value": null,
+          "max_value": null,
+          "min_length": null,
+          "max_length": null,
+          "autocomplete": false
+        }
+      ],
+      "channel_types": [],
+      "min_value": null,
+      "max_value": null,
+      "min_length": null,
+      "max_length": null,
+      "autocomplete": false
+    }
+  ],
+  "integration_types": [
+    0,
+    1
+  ],
+  "contexts": [
+    0,
+    1
+  ],
+  "nsfw": false
+}

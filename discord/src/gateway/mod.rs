@@ -30,7 +30,10 @@ pub type EventContext = serenity::client::Context;
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```rust
+/// use discord::prelude::{async_trait, Message};
+/// use discord::gateway::{EventContext, EventHandler};
+/// use discord::serenity::model::gateway::Ready;
 /// struct MyHandler;
 ///
 /// #[async_trait]
@@ -38,13 +41,13 @@ pub type EventContext = serenity::client::Context;
 ///     async fn ready(&self, _ctx: EventContext, ready: Ready) {
 ///         println!("Logged in as {}", ready.user.name);
 ///     }
-///
 ///     async fn message(&self, ctx: EventContext, msg: Message) {
 ///         if msg.content == "!ping" {
 ///             msg.channel_id.say(&ctx.http, "pong").await.ok();
 ///         }
 ///     }
 /// }
+/// let _handler = MyHandler; // Register with Client::build in your application.
 /// ```
 #[async_trait]
 pub trait EventHandler: Send + Sync + 'static {
@@ -764,6 +767,9 @@ impl<H: EventHandler> Clone for SerenityEventAdapter<H> {
 #[async_trait]
 impl<H: EventHandler> serenity::client::RawEventHandler for SerenityEventAdapter<H> {
     async fn raw_event(&self, ctx: serenity::client::Context, event: crate::model::GatewayEvent) {
+        if let Some(state) = self.state.get() {
+            state.events.dispatch(&event);
+        }
         self.handler.raw_event(ctx, event).await;
     }
 }

@@ -4,18 +4,25 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```rust
+//! use discord::prelude::{async_trait, Result};
+//! use discord::ui::{Modal, TextInput};
+//! use discord::interaction::ModalInteractionData;
 //! struct FeedbackModal;
 //!
 //! #[async_trait]
 //! impl Modal for FeedbackModal {
 //!     fn custom_id(&self) -> &str { "feedback_modal" }
 //!     fn title(&self) -> &str { "Feedback" }
-//!
+//!     fn inputs(&self) -> Vec<TextInput> {
+//!         vec![TextInput::new("feedback", "Your feedback")]
+//!     }
 //!     async fn on_submit(&self, interaction: ModalInteractionData) -> Result<()> {
 //!         interaction.respond("Thanks for your feedback!").await
 //!     }
 //! }
+//! assert_eq!(FeedbackModal.title(), "Feedback");
+//! assert_eq!(FeedbackModal.inputs().len(), 1);
 //! ```
 
 use async_trait::async_trait;

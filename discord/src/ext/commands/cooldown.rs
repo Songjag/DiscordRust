@@ -5,9 +5,11 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```rust
+//! use discord::ext::commands::{Cooldown, CooldownType};
+//! use std::time::Duration;
 //! // Allow 3 uses every 10 seconds per user.
-//! let cd = Cooldown::new(3, Duration::from_secs(10), CooldownType::User);
+//! let _cd = Cooldown::new(3, Duration::from_secs(10), CooldownType::User);
 //! ```
 
 use std::collections::HashMap;

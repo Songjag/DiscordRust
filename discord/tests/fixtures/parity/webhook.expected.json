@@ -1,0 +1,22 @@
+{
+  "thread_id": "456",
+  "body": {
+    "content": "Attached",
+    "username": "Fixture bot",
+    "tts": false,
+    "embeds": [],
+    "attachments": [
+      {
+        "id": 0,
+        "filename": "note.txt",
+        "description": null
+      }
+    ]
+  },
+  "files": [
+    {
+      "filename": "note.txt",
+      "text": "hello"
+    }
+  ]
+}

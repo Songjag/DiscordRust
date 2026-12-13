@@ -72,7 +72,8 @@ Các converter hiện có:
 | `Color` | `#RRGGBB`, `0xRRGGBB` (đúng 6 chữ số hex), hoặc số nguyên thập phân 0..16777215 |
 | `Duration` | `10s`, `5m`, `2h`, `1d`, tổ hợp `1h30m`; số không đơn vị là giây |
 | `Emoji` | Custom emoji `<:name:id>`, `<a:name:id>` hoặc ID; fetch entity thật trong guild hiện tại |
-| `Message` | ID trong kênh hiện tại hoặc HTTPS Discord message link cùng guild/context |
+| `Message` | ID trong kênh hiện tại/cached readable guild channels hoặc HTTPS message link cùng context |
+| `UnicodeEmoji` | Một raw Unicode emoji sequence; custom guild emoji vẫn dùng `Emoji` |
 
 **Sửa hành vi `Option<T>`:** chỉ thiếu token mới trả `None`. Nếu người dùng đã nhập token nhưng converter không đọc được, lỗi đi qua handler lệnh → cog → global/mặc định. Prefix macro chuyển đổi trước before-invoke/cooldown; lỗi cú pháp không gọi callback hay tiêu lượt cooldown. Ví dụ `!display Plain` dùng số lần mặc định, còn `!display Plain abc` báo lỗi.
 
@@ -83,9 +84,9 @@ Các converter hiện có:
 
 Entity converter ưu tiên ID/mention rồi mới tên (case-sensitive); input số 0/overflow hoặc mention sai bị từ chối. Member so tên hiển thị hiệu lực: nick → global name → username. Cache có một match thì dùng ngay; nhiều match báo lỗi ambiguous (không chọn tùy ý); cache không có match thì fallback REST. Member fallback duyệt toàn bộ trang 1000 thành viên, có thể tốn request và cần privileged Server Members Intent/quyền API tương ứng; Channel/Role fetch danh sách guild. Cache không hoàn chỉnh có thể chưa thấy trùng tên ở REST: dùng ID/mention khi cần định danh chắc chắn. DM không hỗ trợ Member/Channel/Role/Emoji entity converter. Không giữ cache guard qua await.
 
-Duration dùng số nguyên không âm, cộng/nhân checked (overflow trả ConversionError, không panic), không có fraction/dấu âm/khoảng trắng giữa các đoạn. Alias cũ `sec/secs/seconds`, `min/mins/minutes`, `hour/hours`, `day/days` được giữ, không phân biệt hoa/thường; trim đầu/cuối, `0` hợp lệ. Emoji chỉ custom emoji thuộc guild hiện tại (cache rồi REST), không tự dựng entity từ tên trong mention, không hỗ trợ Unicode emoji.
+Duration dùng số nguyên không âm, cộng/nhân checked (overflow trả ConversionError, không panic), không có fraction/dấu âm/khoảng trắng giữa các đoạn. Alias cũ `sec/secs/seconds`, `min/mins/minutes`, `hour/hours`, `day/days` được giữ, không phân biệt hoa/thường; trim đầu/cuối, `0` hợp lệ. Emoji chỉ custom emoji thuộc guild hiện tại (cache rồi REST), không tự dựng entity từ tên trong mention, Unicode dùng type riêng `UnicodeEmoji` (Phần 15).
 
-Message link nhận host chính xác `discord.com`, `discordapp.com`, `canary.discord.com`, `ptb.discord.com` và path `/channels/{guild}/{channel}/{message}` qua HTTPS; không port/userinfo/query/fragment/extra path. Guild phải khớp context (`@me` chỉ ở DM). Tra message trong kênh hiện tại trước; nếu thất bại, link cho phép tra kênh đích sau khi kiểm tra guild/context của kênh. ID đơn không tìm toàn guild. REST lỗi được trả qua Error chung; không đảm bảo có quyền đọc entity.
+Message link nhận host chính xác `discord.com`, `discordapp.com`, `canary.discord.com`, `ptb.discord.com` và path `/channels/{guild}/{channel}/{message}` qua HTTPS; không port/userinfo/query/fragment/extra path. Guild phải khớp context (`@me` chỉ ở DM). Link tra kênh đích sau kiểm scope/quyền đọc; ID đơn thử current rồi cached readable channels cùng guild. Xem Phần 15 cho chi phí scan, cache/private-thread limits. REST lỗi qua Error chung.
 
 Demo full_bot: `!tools convert-values #FF0000 1h30m <:wave:ID> MESSAGE_ID` và `!tools entities "Display Name" general Moderators`; thay ID bằng entity thật. Hai command chỉ prefix, không tăng application command count của dcr/test.
 
@@ -201,11 +202,11 @@ async fn demo_ping(ctx: Context) -> Result<()> {
 ```
 
 - Một group là một application command, chứa 1..=25 child `#[slash]` dạng SubCommand. Child dùng được toàn bộ typed arguments và `#[param(...)]` ở mục 3. Không cần đăng ký child riêng qua `bot.add_slash`; không dùng `#[group]` hoặc chồng nhiều macro để tạo slash group.
-- Payload được route group → child, bỏ đúng một lớp SubCommand, giữ nguyên resolved entity data và tên invocation đầy đủ (`demo ping`). Child chạy chính đường invoke slash hiện tại: global/cog/command checks → prevalidate → before hooks → cooldown → callback → after hooks, cùng command/cog/global error handlers. Thiếu child, nhiều node, sai loại node, child không tồn tại hoặc nested group không được hỗ trợ đều báo lỗi; không bỏ qua payload thừa.
+- Payload được route root → optional subgroup → leaf, bỏ các lớp SubCommandGroup/SubCommand hợp lệ, giữ nguyên resolved entity data và tên invocation đầy đủ (`demo ping`). Child chạy chính đường invoke slash hiện tại: global/cog/command checks → prevalidate → before hooks → cooldown → callback → after hooks, cùng command/cog/global error handlers. Thiếu child, nhiều node, sai loại node, child không tồn tại hoặc group sâu hơn giới hạn Discord đều báo lỗi; không bỏ qua payload thừa.
 - `group.add_command(child)?` báo lỗi child trùng tên thay vì thay thế âm thầm; Bot/CommandTree báo `RegistrationError::DuplicateCommand` nếu group và standalone command dùng chung tên trong một scope. Group rỗng hoặc child cố ghi đè guild scope của group cũng bị từ chối.
 - `SlashCommandGroup::new(...).guild_id(guild_id)` tạo group riêng cho guild; scope do parent quyết định. `CommandTree::sync(http, Some(guild))` sync những registration riêng của guild, còn `None` sync global (đều bao gồm groups). `Bot::guild_sync(guild)` chuyển bộ global sang dev guild, **gộp** với group/command riêng của guild rồi gọi `set_commands` đúng một lần cho scope đó; không xóa `/echo` hoặc demo global khi sync group riêng. Tên global và guild trùng trong dev projection báo lỗi trước mọi HTTP request; ngoài projection, guild registration được ưu tiên như một top-level command hoàn chỉnh.
 - `.cooldown(cooldown)` trên group là **bucket fallback dùng chung** cho child chưa có cooldown riêng. Child có cooldown thì dùng bucket riêng của child, không trừ thêm bucket group. Check/prevalidation/before hook lỗi không tiêu cooldown; không reset/refund bucket. Group cooldown trước đây chỉ có field chưa chạy; đây là ngữ nghĩa được triển khai rõ ràng ở mục 2.
-- Hiện hỗ trợ group một cấp (parent → SubCommand), chưa có SubCommandGroup lồng thêm. Group chạy trong bot và được kiểm chứng offline; chưa tuyên bố đã thử Discord live.
+- Hỗ trợ direct child và một SubCommandGroup level (root → subgroup → leaf), xem Phần 15 cho registration và contexts. Group chạy trong bot và được kiểm chứng offline; chưa tuyên bố đã thử Discord live.
 
 ## 5. Checks, cooldown và hooks
 
@@ -824,25 +825,25 @@ Streaming chỉ chấp nhận HTTPS Twitch/YouTube theo danh sách host đã ki�
 
 Với prefix hoặc slash `Context`, `ctx.send_file(path).await?` gửi một file; `ctx.send_with_files("caption", [path_a, path_b]).await?` gửi nội dung cùng nhiều file. Tên upload lấy từ basename của từng đường dẫn. Đọc file cục bộ xong mới gửi request; đường dẫn không tồn tại/không đọc được trả lỗi rõ trước HTTP. Gọi `ctx.react("✅").await?` trong prefix command để reaction vào tin nhắn gọi lệnh; slash context không có tin nhắn gốc và trả lỗi. Không chấp nhận đường dẫn do người dùng cung cấp trực tiếp tới bot, trừ khi đã xác thực/giới hạn rõ ràng.
 
-Giới hạn upload của Discord thay đổi theo loại tài khoản, server, endpoint và cấu hình hiện hành; không giả định một ngưỡng cố định trong ứng dụng. Discord có thể từ chối file vượt quota hoặc giới hạn kích thước tổng request, vì vậy kiểm tra tài liệu/API Discord hiện hành và xử lý lỗi khi upload. Với file lớn, cân nhắc không đọc đồng bộ trên executor và giới hạn kích thước trước khi nạp toàn bộ vào bộ nhớ.
+Giới hạn upload của Discord thay đổi theo loại tài khoản, server, endpoint và cấu hình hiện hành; không giả định một ngưỡng cố định trong ứng dụng. Discord có thể từ chối file vượt quota hoặc giới hạn kích thước tổng request, vì vậy kiểm tra tài liệu/API Discord hiện hành và xử lý lỗi khi upload. Context đã kiểm per-file limit và bounded async read trước khi buffer; xem Phần 15 cho cách chọn interaction/guild limit và giới hạn transport.
 
 ## Poll
 
-`ctx.send_poll("Trưa nay ăn gì?", ["Phở", "Cơm tấm", "Bún bò"], Duration::from_secs(3600), false).await?` tạo poll ở kênh hiện tại hoặc làm response/follow-up của interaction. Framework kiểm tra câu hỏi không trắng (tối đa 300 ký tự), 2–10 đáp án không trắng (mỗi đáp án tối đa 55 ký tự) và thời hạn là số giờ nguyên từ 1 giờ đến 32 ngày; `multiple` bật chọn nhiều đáp án. Có thể kết thúc sớm bằng `ctx.end_poll(message_id).await?`. API gửi HTTP qua builder Serenity và không tự xác minh quyền `SEND_POLLS`, trạng thái poll hay việc Discord hiển thị live.
+`ctx.send_poll("Trưa nay ăn gì?", ["Phở", "Cơm tấm", "Bún bò"], Duration::from_secs(3600), false).await?` tạo poll ở kênh hiện tại hoặc làm response/follow-up của interaction. Framework kiểm tra câu hỏi không trắng (tối đa 300 ký tự), 2–10 đáp án không trắng (mỗi đáp án tối đa 55 ký tự) và thời hạn là số giờ nguyên từ 1 giờ đến 32 ngày; `multiple` bật chọn nhiều đáp án. Có thể kết thúc sớm bằng `ctx.end_poll(message_id).await?`. API gửi HTTP qua builder Serenity và không tự xác minh quyền `SEND_POLLS`, trạng thái poll hay việc Discord hiển thị live. Phần 15 thêm `poll_results[_in]` và `poll_voters[_in]` phân trang, không đổi create/end.
 
 Nếu gọi `ctx.defer().await?` rồi gửi poll ngay, framework dùng PATCH response gốc để hoàn tất defer; poll đầu tiên không đi qua đường create-followup tương thích. Trạng thái pending dùng chung giữa các clone của `Context`, chỉ được xoá sau HTTP thành công. Sau khi defer đã hoàn tất bằng text hoặc poll, các lần gửi tiếp theo vẫn dùng follow-up như trước. Serenity 0.12.5 chưa có setter poll trên edit builder nên riêng nhánh này dùng HTTP Serenity với payload poll đã serialize. Demo `deferred_poll_example` trong `full_bot.rs` chỉ kiểm tra biên dịch, không đăng ký lệnh hay gửi request trong tests; vẫn cần xác minh live.
 
 ## GroupCog và converter bổ sung
 
-Đặt `#[cog(group = "lookup")]` trên impl cog: các slash/hybrid slash được thêm vào một `SlashCommandGroup` khi `add_cog`, prefix giữ nguyên. `remove_cog` cũng tháo group/child thuộc cog. Không hỗ trợ group lồng nhau.
+Đặt `#[cog(group = "lookup")]` trên impl cog: các slash/hybrid slash được thêm vào một `SlashCommandGroup` khi `add_cog`, prefix giữ nguyên. `remove_cog` cũng tháo group/child thuộc cog. Attribute này tạo một root; nested subgroup đăng ký tường minh qua group API Phần 15.
 
-Prefix `User` nhận ID/mention hoặc username/global display name chính xác, phân biệt hoa thường. Ưu tiên cache user toàn cục (kể cả ID); cache miss theo ID gọi REST get-user, theo tên duyệt REST thành viên của guild hiện tại. Không có tìm username toàn Discord: ở DM chỉ tra cache theo tên; tên trùng trả lỗi, nickname guild không dùng cho User. REST fallback guild cần quyền/intents thích hợp.
+Prefix `User` nhận ID/mention hoặc username/global display name chính xác, phân biệt hoa thường. Ưu tiên cache user toàn cục (kể cả ID); cache miss theo ID gọi REST get-user, theo tên duyệt REST thành viên của guild hiện tại. Không có tìm username toàn Discord: ở DM fallback qua shared cached guild member pages (chi phí/giới hạn ở Phần 15); tên trùng trả lỗi, nickname guild không dùng cho User. REST fallback guild cần quyền/intents thích hợp.
 
 `discord::ext::commands::{Literal, LiteralValues, PartialMessage}`: khai báo một marker implement `LiteralValues` với `const VALUES: &'static [&'static str] = &["short", "long"];`, rồi dùng tham số `Literal<Marker>` và đọc `.as_str()`. Giá trị phải khớp chính xác. `PartialMessage` nhận ID (kênh hiện tại) hoặc link HTTPS Discord khớp guild/DM của context; chỉ chứa `channel_id` và `message_id`, không fetch nội dung hay xác minh tồn tại. Demo đủ ba converter và GroupCog nằm trong `full_bot.rs`.
 
 ## Scheduled events của guild
 
-`ctx.create_scheduled_event(name, start, kind, description).await?`, `ctx.list_scheduled_events().await?`, `ctx.delete_scheduled_event(id).await?` chỉ dùng trong guild. `Timestamp`, `ScheduledEvent`, `ScheduledEventId` và `ScheduledEventKind` có trong prelude/model. Kind là `Voice { channel_id }` hoặc `External { location, end_time }`; start phải ở tương lai và external end phải sau start. Tên không trắng/tối đa 100 ký tự, location không trắng/tối đa 100, description tối đa 1000. HTTP 403 chuyển thành lỗi quyền dễ hiểu; command phải tự authorize invoker. Discord xác minh loại kênh/quyền/trạng thái thực tế; chưa có edit, subscription hay scheduled-event gateway parity. Ví dụ compile-only trong full_bot không được gọi và không tạo sự kiện khi khởi động.
+`ctx.create_scheduled_event(name, start, kind, description).await?`, `ctx.list_scheduled_events().await?`, `ctx.delete_scheduled_event(id).await?` chỉ dùng trong guild. `Timestamp`, `ScheduledEvent`, `ScheduledEventId` và `ScheduledEventKind` có trong prelude/model. Kind là `Voice { channel_id }` hoặc `External { location, end_time }`; start phải ở tương lai và external end phải sau start. Tên không trắng/tối đa 100 ký tự, location không trắng/tối đa 100, description tối đa 1000. HTTP 403 chuyển thành lỗi quyền dễ hiểu; command phải tự authorize invoker. Discord xác minh loại kênh/quyền/trạng thái thực tế; Phần 15 thêm edit/subscriber helpers; callbacks lifecycle/subscriber gateway đã có đầy đủ. Ví dụ compile-only trong full_bot không được gọi và không tạo sự kiện khi khởi động.
 
 ## Inspection API của Bot
 
@@ -1343,3 +1344,233 @@ fn helpers() -> Result<()> {
 Demo `!utils-demo [text]` dùng lookup thuộc tính, cả hai helper escape,
 chuyển snowflake và timestamp tương đối. Không truyền text thì dùng mẫu
 markdown lồng/mentions; ID tổng hợp hiển thị chỉ là cận truy vấn.
+
+
+## Phần 15 — Paginator và help phân trang
+
+`ui::Paginator` (có trong prelude) dùng độc lập với help. Tạo bằng
+`Paginator::from_lines(lines, limit)?` hoặc `from_pages(pages, limit)?`, gửi
+bằng `ctx.send_paginator(paginator).await?`. Limit 1–2000 UTF-16 units, ưu tiên
+ngắt newline, không chia scalar Unicode, giữ nội dung/thứ tự. Input rỗng tạo
+một trang zero-width-space gửi được; from_pages giữ ranh giới trang chỉ định.
+`pages/current_page/page_index/next_page/previous_page` xem/điều hướng cục bộ.
+
+`for_user(ctx.author_id())` giới hạn người bấm; `with_timeout(Duration)` thay
+mặc định 180 giây. ViewHandle trả về có stop/wait; sau timeout, lock paginator
+để đọc `is_expired()`. Runtime View gỡ components và cleanup registration như
+các View khác. Nếu stop thủ công, xem `ViewHandle::is_stopped()`. Một trang
+không cần nút.
+
+`!help` mặc định dùng chung paginator: giữ text/thứ tự sort, lọc hidden/disabled
+và giới hạn dòng 1800 ký tự như cũ. Previous/Next sửa cùng một message, chỉ
+người gọi được bấm. Demo `!pages`: 55 dòng, trang 500 units, hết hạn 60 giây.
+
+## Phần 15 — Waiter tổng quát
+
+`ctx.state().wait_for(check, timeout)` trả `GatewayEvent` (ở `discord::model`)
+cho mọi payload gateway typed mà Serenity chuyển tiếp: `MessageUpdate`,
+`MessageDelete`, `ReactionRemove`, `GuildMemberAdd/Remove`, và
+`InteractionCreate` (bao gồm component/modal). Check là closure đồng bộ ngắn;
+match variant và ID cần thiết. Đăng ký ngay trước khi gửi prompt như demo
+`!wait-edit`, sau đó await. Update có thể thiếu content khi intents/cache không
+cung cấp; không dựng lại message giả. Chỉ nhận sự kiện theo intents hiện có.
+
+Drop future huỷ đăng ký; timeout trả `Error::WaitTimeout`; shutdown dọn mọi
+waiter và trả lỗi closed. API `wait_for_message`/`wait_for_reaction` vẫn dùng
+được và cũng được dọn khi shutdown. Observer interaction không consume/ack
+payload; View/modal/command handler vẫn xử lý response như trước.
+
+
+## Phần 15 — Slash nhóm lồng và contexts
+
+Tạo subgroup bằng `SlashCommandGroup::new`, thêm leaf qua `add_command`, rồi
+`root.add_group(subgroup)?`. Discord chỉ cho một tầng subgroup:
+`/demo nested ping`. Options/resolved/checks/hooks/error pipeline giữ nguyên;
+cooldown ưu tiên leaf → subgroup → root. `get_command("nested ping")` và
+Bot inspection tìm qualified leaf. `commands()` vẫn chỉ direct leaves;
+`groups()` xem subgroup. Không hỗ trợ sâu hơn giới hạn Discord.
+
+`#[slash(contexts = ["guild", "bot_dm", "private_channel"],
+installation_types = ["guild", "user"])]` khai báo nơi dùng và nơi cài app.
+Hybrid/context_menu và slash/hybrid trong cog cùng hỗ trợ; builders nhận
+`Vec<InteractionContext>`/`Vec<InstallationContext>` qua contexts/installation_types.
+Group khai báo ở root, children kế thừa. User-install phải bật trong Developer
+Portal; private-channel cần user install. Framework không tự cài app. Hai trường
+chỉ gửi global endpoint; guild_id/guild_sync bỏ fields và vẫn chỉ dùng trong guild.
+Demo `/context-surfaces`: cần global sync để kiểm chứng DM/private surfaces.
+
+
+## Phần 15 — Translator động
+
+Tạo `discord::app_commands::Translator::new()`, thêm
+`translator.insert("vi", "hello.name", "xin-chao")?`, rồi
+`bot.set_translator(translator)`. `get(locale,key)` trả Option. `from_map` nhận
+BTreeMap locale → key → text; `from_json` nhận
+`{"vi":{"hello.name":"xin-chao"}}`, `from_json_file(path).await?` đọc cùng schema.
+Locale lạ/key hoặc text rỗng báo lỗi; giá trị dịch vẫn phải đúng giới hạn
+name/description/choice Discord. Không tự watch hoặc hot reload file.
+
+Key dùng tên gốc nối dấu chấm: `hello.name`, `hello.description`,
+`root.nested.echo.text.name`/`.description`, `pick.fruit.choices.Apple.name`.
+Menu dùng `<tên gốc menu>.name`. Catalog điền localization khi sync trên bản
+clone, gồm nested groups/options/choices/menu và guild registrations. Locale
+static qua attribute/builder luôn ưu tiên; thiếu key/locale giữ text gốc, không
+lỗi. Registry và tên routing không đổi. Thay catalog hoặc gọi
+`bot.app_commands_mut().clear_translator()` trước sync kế tiếp. Demo
+`/context-surfaces` dùng catalog tiếng Việt ở setup, xem bằng locale vi của client.
+
+## Phần 15 — Scheduled event edit và subscribers
+
+`ctx.edit_scheduled_event(id, name, start, kind, description).await?` sửa sự
+kiện voice/external trong guild hiện tại. Dùng cùng validation với create:
+start phải ở tương lai, tên không blank và tối đa 100 ký tự, description tối đa
+1000; external có location không blank tối đa 100 và end sau start. `None`
+giữ description cũ. Payload external đặt channel_id thành null; voice xoá
+external metadata. Discord quyết định status transition, quyền và trạng thái
+hiện tại. Bot cần CREATE_EVENTS cho event của mình hoặc MANAGE_EVENTS; caller
+phải kiểm quyền invoker riêng. 403 được map như các helper quản trị.
+
+`scheduled_event_subscribers(id, limit, after)` đọc một trang 1–100 users,
+member là optional; dùng ID user cuối làm after. `scheduled_event_subscriber_count(id)`
+request with_user_count và trả `Option<u64>`: None là chưa được cung cấp, không
+phải 0. Không có API bot để đăng ký user khác vào event. Đây là snapshots.
+Callbacks gateway create/update/delete và subscriber add/remove đã có sẵn;
+cancel status được chuyển tiếp qua update, không thêm callback trùng.
+Demo `!event-edit <event-id> <voice-channel-id> <new name>` yêu cầu invoker có
+MANAGE_EVENTS, đổi tên/start +1 giờ rồi in subscriber page/count. Chưa live.
+
+## Phần 15 — Webhook thread, file và quản lý bằng bot
+
+`Webhook::in_thread(thread_id)` chọn thread trong channel của webhook cho
+send/edit/delete message; `thread_id()` và `id()` cho inspection không secret.
+`send_with_files(content_or_embed, paths).await?` dùng basename và multipart
+của Serenity; thread_id là query parameter, không phải JSON body. File được
+đọc vào RAM theo transport hiện tại; dùng path tin cậy. Debug và lỗi vẫn che
+URL/token; không đưa credential vào command/message/log.
+
+Context thêm `create_webhook(channel, name)`, `fetch_webhook(id)`,
+`edit_webhook(id, WebhookEdit::new().name("Renamed").channel_id(channel))` và
+`delete_webhook(id)`. Name không blank, 1–80 ký tự; edit có ít nhất một field,
+field không chọn giữ nguyên. Bot cần MANAGE_WEBHOOKS, caller kiểm quyền invoker
+riêng. 403 trả lỗi quyền quen thuộc, chi tiết lỗi remote khác được che.
+Create/fetch/edit trả `WebhookInfo` (id/guild/channel/name); `sender()` là
+Option<&Webhook>, None khi Discord không cung cấp execution token. Không tạo
+credential giả cho channel-follower/tokenless webhook.
+
+Demo `!webhook-thread <thread-id>` chạy trong parent channel, kiểm
+MANAGE_WEBHOOKS của invoker; tạo/fetch/rename webhook, gửi file nhỏ vào child
+thread và dọn webhook đã tạo kể cả khi gửi lỗi. Không nhập URL/token qua chat.
+Tests chỉ build payload/file metadata và kiểm redaction, không gửi HTTP.
+
+## Phần 15 — Purge có bộ lọc, private thread và forum
+
+`ctx.purge_filtered(limit, &PurgeFilter::new().author(user_id)
+.content_contains("text").after(start).before(end)).await?` kết hợp điều kiện
+AND; time creation inclusive, text case-sensitive. `limit` là số message mới
+nhất **được xem**, không phải số match; tránh quét lịch sử không giới hạn.
+Khoảng thời gian đảo bị từ chối trước HTTP. `purge` cũ giữ nguyên chữ ký và
+hành vi, cả hai dùng bulk tối đa 100, old/single delete riêng và có thể có
+partial effects nếu request sau lỗi. Bot cần VIEW_CHANNEL, READ_MESSAGE_HISTORY,
+MANAGE_MESSAGES; command phải kiểm invoker riêng. Content cần access phù hợp.
+
+`ctx.create_private_thread("Name", false).await?` yêu cầu CREATE_PRIVATE_THREADS
+trong guild text channel; bool cho phép người không MANAGE_THREADS mời thêm
+thành viên. Không tự mời invoker. `create_forum_post(forum_id,
+ForumPostOptions::new("Title", "Body").add_tag(tag_id))` đã có sẵn, không thêm
+API trùng: tag phải tồn tại, tag moderated có thể cần MANAGE_THREADS. Forum
+parent cần SEND_MESSAGES (CREATE_PUBLIC_THREADS bị Discord bỏ qua).
+Demos: `!purge-author <user-id> <scan-limit 1..100>`,
+`!private-thread <name>`, `!forum-post <forum-id> [tag-id]` (demo forum chỉ admin,
+cùng guild). Chỉ chạy trong guild thử; tests/compile không gửi request.
+
+## Phần 15 — Kiểm tra file trước upload
+
+`send_file`/`send_with_files` giữ chữ ký, dùng `ctx.attachment_size_limit()`:
+ưu tiên byte limit từ interaction command/component/modal, nếu không có thì
+cache guild Tier2=50 MiB, Tier3=100 MiB, còn lại 20 MiB theo
+[Discord upload reference](https://docs.discord.com/developers/reference#uploading-files).
+Cache miss/perk thử nghiệm có thể cho limit bảo thủ thấp hơn server thực.
+`uploads::validate_attachment_size(size, limit)` cho preflight thuần. File
+regular được mở một lần, kiểm metadata trước đọc, đọc tối đa limit+1 rồi
+kiểm actual bytes; file tăng kích thước không gây đọc vô hạn. Lỗi ghi rõ size
+và limit, mọi file qua check trước request message. Giới hạn này theo từng
+file; tổng request/multipart/permissions vẫn do Discord quyết định.
+
+Serenity 0.12.5 CreateAttachment giữ Vec<u8>, HTTP multipart lấy Vec đó; stack
+builder hiện tại không streaming file. Không đổi transport để giả streaming.
+Dùng path tin cậy. Demo `!safe-files` gửi file nhỏ và tạo sparse file limit+1
+bị reject cục bộ (không gửi file lớn); tests không gửi HTTP. Khi chạy live,
+đặt TMPDIR ở disk phù hợp. `!sendfile` cũ vẫn dùng cùng đường safe upload.
+
+## Phần 15 — Unicode emoji và lookup mở rộng
+
+Prefix parameter `UnicodeEmoji` (prelude) nhận đúng một sequence Unicode
+(emoji thường, skin tone, flag, ZWJ/keycap), giữ spelling gốc qua as_str/Display.
+Không nhận shortcode/custom mention/plain text/nhiều emoji; Emoji cũ vẫn là
+custom guild emoji. `UnicodeEmoji::parse` và FromStr không HTTP; dữ liệu dùng
+crate emojis 0.9.1 (MSRV 1.66), không regex range tự chế. Demo `!emoji 👍🏽`.
+
+Converter Message nhận ID: thử current channel rồi từng channel/text thread
+trong cache cùng guild có VIEW_CHANNEL + READ_MESSAGE_HISTORY; voice/stage
+cần CONNECT. Thread dùng quyền parent, private cần membership biết được hoặc
+MANAGE_THREADS/owner. Chi phí tuyến tính: một GET mỗi candidate, dừng khi tìm
+thấy; chỉ 404 mới đi tiếp, 403 đổi quyền dừng với lỗi rõ. Cache thiếu guild/bot
+member thì không đoán quyền hay quét toàn bộ. Link HTTPS matching guild trỏ
+thẳng channel, không scan; @me chỉ ở DM. Không discover archived thread, không
+cross-guild/global search. Dùng link cho channel chưa cache; nếu không xác minh
+quyền được vẫn báo lỗi rõ. Caller phải kiểm quyền invoker trước khi lộ content.
+Demo `!message-lookup <id-or-link>` chỉ in metadata.
+
+User name trong DM: exact case-sensitive username/global display name từ
+cache trước; cache miss duyệt member pages 1000 của các shared guild đã biết
+trong cache. Trong guild chỉ lookup guild hiện tại. Cần GUILD_MEMBERS cho REST;
+chi phí có thể lớn ở nhiều guild. Dedup cùng user qua nhiều guild, ambiguous
+khác ID báo lỗi; shared guild inaccessible không khẳng định uniqueness. Discord
+không có global username search; ngoài phạm vi này dùng ID/mention.
+Demo `!user-lookup <exact name>` chạy trong DM hoặc guild; không dùng nickname.
+
+## Phần 15 — Đọc kết quả poll
+
+`ctx.poll_results(message_id).await?` trả PollSnapshot; `poll_results_in(channel,
+message)` chọn channel khác mà bot đọc được, không giới hạn tác giả poll.
+Snapshot gồm question, answers (id/text/emoji/votes/me_voted), expires_at,
+allow_multiselect, is_finalized. Thiếu `results` giữ votes/me_voted và finalized
+là None (unknown); khi results có nhưng thiếu count của một answer thì count=0.
+Map theo answer ID, không theo vị trí. `Some(false)` có thể còn approximate;
+chỉ `Some(true)` là tally cuối chính xác. Expiry không tự chứng minh finalized.
+
+`ctx.poll_voters(message, answer_id, 100, after)` hoặc `poll_voters_in(channel,
+message, answer_id, limit, after)` trả một page User, limit 1..=100, cursor last
+user ID; không hứa list toàn bộ qua một request. Bot cần VIEW_CHANNEL và
+READ_MESSAGE_HISTORY (voice/stage thêm CONNECT), MESSAGE_CONTENT access để
+nhận poll data. Poll bị che/không tồn tại trả lỗi rõ, 403 là lỗi quyền, không
+trả page giả rỗng. Caller tự authorize invoker trước khi lộ channel khác.
+
+Create/end và PATCH defer pending giữ nguyên. Gateway `poll_vote_add/remove`
+chỉ có delta IDs; end phát MESSAGE_UPDATE, poll.results.is_finalized đánh dấu
+tally cuối (có thể tới sau expiry/end). Fetch lại khi chưa finalized, không có
+callback final-result riêng được bịa thêm. Nguồn:
+[Discord poll API](https://docs.discord.com/developers/resources/poll).
+Demo: `!poll`, vote bằng client rồi `!poll-results <message-id> true` (invoker
+MANAGE_MESSAGES, chỉ bot-owned poll được end); gọi lại khi tally chưa final.
+Bỏ true để đọc poll của người khác. Demo cũng đọc voter page đầu tối đa 10.
+Fixture synthetic theo schema, tests không HTTP hoặc dữ liệu người thật.
+
+## Phần 15 — Kiểm chứng parity và ví dụ offline
+
+Tất cả 10 doctest legacy từng ignored đã được audit, bổ sung imports/definitions
+và sửa API sai (Client::build(builder, handler), không phải ClientBuilder::build).
+Các ví dụ chạy offline: đăng ký bot/cog, dựng UI/config và missing-token
+validation, không connect Discord hoặc load file môi trường. Phần connect thật
+được type-check trong async helper không gọi. Không xóa doctest.
+
+`discord/tests/fixtures/parity` có bốn cặp input/expected JSON cho slash tree
+3 levels + contexts/install, embed, poll create và webhook thread/file request.
+Chạy `cargo test parity_fixture`: so đầy đủ JSON, giữ order arrays/defaults,
+không tolerance hoặc normalization, không thực thi Python/HTTP. Synthetic
+fixtures không phải dữ liệu người thật hay chứng minh Discord chấp nhận live.
+README cạnh fixtures giải thích nguồn/schema/transport boundary. `!parity-embed`
+render input embed đó; phối hợp `/demo nested ping`, `!poll-results`,
+`!webhook-thread` để nghiệm thu live theo checklist Đợt 11 cuối FIXES.md.
+PORTING_GAPS hiện chỉ giữ platform-limit group làm các khoảng trống còn lại;
+các giới hạn API/stack được ghi riêng cùng tính năng đã hoàn thành.
