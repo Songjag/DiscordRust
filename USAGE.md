@@ -915,6 +915,31 @@ Vec<ShardLatency>`, `latency().await -> Option<Duration>` và
 trong `discord::client` và prelude. Trong command dùng `ctx.state()`; trong khi
 `Client::run(&mut self)` mượn client, clone `client.state` để đọc từ task khác.
 
+Trong lệnh ping, `ctx.shard_id()` trả về ID của shard xử lý lệnh dưới dạng
+`Option<u32>`. `ctx.latency().await` trả về độ trễ heartbeat của riêng shard đó
+dưới dạng `Option<Duration>`. Nếu context không có shard gateway, cả hai trả về
+`None`. Nếu chưa có mẫu đo, ID vẫn có giá trị và latency là `None`. Framework
+không lấy trung bình các shard để thay thế.
+
+```rust
+#[command]
+async fn ping(ctx: Context) -> Result<()> {
+    let ms = ctx.latency().await.map(|d| d.as_millis());
+    let reply = match (ctx.shard_id(), ms) {
+        (Some(id), Some(ms)) => format!("Pong! Độ trễ shard {id} là {ms} ms"),
+        (Some(id), None) => format!("Shard {id} chưa có dữ liệu heartbeat"),
+        (None, _) => "Lệnh này không có shard gateway".into(),
+    };
+    ctx.respond(reply).await
+}
+```
+
+Để tra theo ID, dùng `bot.shard_latency(id).await` trên `Bot` hoặc
+`ctx.state().shard_latency(id).await` trên `BotState`. Cả hai trả về
+`Option<Duration>`. Kết quả là `None` trước khi khởi động, sau khi dừng, khi
+shard không chạy trong process này (ví dụ ở process khác trong cluster) hoặc
+khi chưa nhận ACK heartbeat đầu tiên. Chỉ mẫu đo bằng 0 mới cho `Some(Duration::ZERO)`.
+
 `ShardLatency { shard_id, latency: Option<Duration> }` đọc trực tiếp heartbeat →
 ACK mới nhất của runner Serenity, sort theo ID, chỉ process này. Shard chưa có
 sample giữ None; trước startup/sau shutdown list rỗng. `Display` ghi rõ no
@@ -933,8 +958,9 @@ reset hoặc reserve IDENTIFY; không suy ra remaining live bằng số shard lo
 Sửa snapshot không sửa bot. Trước successful fetch trả None, shutdown giữ lần
 quan sát cuối, run mới xóa rồi lấy lại. Nếu fetch lỗi, fixed/single mode log lỗi
 và giữ None; auto trả lỗi vì cần response chọn count. Không phải bộ điều phối
-IDENTIFY liên process. Demo `!shard-stats` in từng shard, average, remaining/total
-và reset time của startup snapshot, tự chia trang. Chưa kiểm thử live gateway.
+IDENTIFY liên process. Demo `!shard-stats` in ID và latency của shard xử lý lệnh
+trước, sau đó là trung bình local, mẫu đo từng shard, remaining/total và reset time
+của startup snapshot. Kết quả dài tự chia trang. Chưa kiểm thử live gateway.
 
 ### Một process, nhiều shard
 

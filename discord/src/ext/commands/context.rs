@@ -9,8 +9,10 @@ use serenity::builder::{
     CreateAttachment, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseFollowup,
     CreateInteractionResponseMessage, CreatePoll, CreatePollAnswer,
 };
+use serenity::gateway::ShardMessenger;
 use serenity::model::application::CommandInteraction;
 use serenity::model::channel::Message;
+use serenity::model::id::ShardId;
 
 use crate::client::BotState;
 use crate::error::{ApiError, Error, Result};
@@ -44,7 +46,7 @@ pub struct Context {
     pub(crate) state: Arc<BotState>,
     pub(crate) http: Arc<serenity::http::Http>,
     pub(crate) cache: Arc<serenity::cache::Cache>,
-    shard: Option<serenity::gateway::ShardMessenger>,
+    shard: Option<(ShardId, ShardMessenger)>,
     pub(crate) message: Option<Message>,
     pub(crate) args: String,
     pub(crate) invoked_with: String,
@@ -214,7 +216,7 @@ impl Context {
             state,
             http: serenity_ctx.http,
             cache: serenity_ctx.cache,
-            shard: Some(serenity_ctx.shard),
+            shard: Some((serenity_ctx.shard_id, serenity_ctx.shard)),
             message: None,
             args: String::new(),
             invoked_with: interaction.data.name.clone(),
@@ -235,7 +237,7 @@ impl Context {
             state,
             http: serenity_ctx.http,
             cache: serenity_ctx.cache,
-            shard: Some(serenity_ctx.shard),
+            shard: Some((serenity_ctx.shard_id, serenity_ctx.shard)),
             message: None,
             args: String::new(),
             invoked_with: interaction.data.custom_id.clone(),
@@ -255,7 +257,7 @@ impl Context {
             state,
             http: serenity_ctx.http,
             cache: serenity_ctx.cache,
-            shard: Some(serenity_ctx.shard),
+            shard: Some((serenity_ctx.shard_id, serenity_ctx.shard)),
             message: None,
             args: String::new(),
             invoked_with: interaction.data.custom_id.clone(),
@@ -266,14 +268,27 @@ impl Context {
         }
     }
 
-    pub(crate) fn with_shard(mut self, shard: serenity::gateway::ShardMessenger) -> Self {
-        self.shard = Some(shard);
+    pub(crate) fn with_shard(mut self, id: ShardId, shard: ShardMessenger) -> Self {
+        self.shard = Some((id, shard));
         self
     }
 
-    fn presence_shard(&self) -> Result<&serenity::gateway::ShardMessenger> {
+    /// ID of the shard serving this context, or `None` without a gateway shard.
+    pub fn shard_id(&self) -> Option<u32> {
+        self.shard.as_ref().map(|(id, _)| id.0)
+    }
+
+    /// Latest heartbeat latency of this context's shard. Returns `None` when the
+    /// context has no gateway shard or the local runner has no sample available.
+    /// This never falls back to the average across shards.
+    pub async fn latency(&self) -> Option<std::time::Duration> {
+        self.state.shard_latency(self.shard_id()?).await
+    }
+
+    fn presence_shard(&self) -> Result<&ShardMessenger> {
         self.shard
             .as_ref()
+            .map(|(_, messenger)| messenger)
             .ok_or_else(|| Error::other("presence requires a gateway shard"))
     }
 

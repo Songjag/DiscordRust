@@ -349,6 +349,7 @@ impl Bot {
     /// async fn inspect(bot: &Bot) {
     ///     for shard in bot.latencies().await { println!("{shard}"); }
     ///     let average: Option<Duration> = bot.latency().await;
+    ///     let shard_zero: Option<Duration> = bot.shard_latency(0).await;
     ///     let limits: Option<SessionStartLimit> = bot.session_start_limit().await;
     /// }
     /// ```
@@ -360,6 +361,14 @@ impl Bot {
     /// Missing samples are excluded. Fractional nanoseconds are truncated.
     pub async fn latency(&self) -> Option<std::time::Duration> {
         self.gateway.latency().await
+    }
+
+    /// Latest heartbeat latency for one local shard. Returns `None` before startup,
+    /// after shutdown, when the shard is absent from this process (for example,
+    /// in another cluster process), or before its first heartbeat acknowledgement.
+    /// A missing sample is never replaced by zero.
+    pub async fn shard_latency(&self, shard_id: u32) -> Option<std::time::Duration> {
+        self.gateway.shard_latency(shard_id).await
     }
 
     /// Last startup session-limit snapshot, without locally estimated decrements.
@@ -1762,7 +1771,7 @@ impl serenity::client::EventHandler for Dispatcher {
 
         // Use full invocation chain with hooks
         let cmd_ctx = Context::new_prefix(msg, args, invoked_with, state, ctx.http, ctx.cache)
-            .with_shard(ctx.shard);
+            .with_shard(ctx.shard_id, ctx.shard);
         self.invoke_prefix_command(cmd, cmd_ctx).await;
     }
 
@@ -2869,6 +2878,13 @@ mod tests {
         message.author.id = UserId::new(42);
         message.channel_id = crate::model::ChannelId::new(43);
         Context::new_prefix(message, args.into(), "test".into(), state, http, cache)
+    }
+
+    #[tokio::test]
+    async fn prefix_context_without_a_gateway_has_no_shard_or_latency() {
+        let ctx = prefix_context("");
+        assert_eq!(ctx.shard_id(), None);
+        assert_eq!(ctx.latency().await, None);
     }
 
     #[derive(Debug, PartialEq, discord_macros::Flags)]

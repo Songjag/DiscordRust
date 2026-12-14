@@ -991,6 +991,16 @@ async fn demo_background_task(_state: Arc<BotState>) -> Result<()> {
     description = "Show local heartbeat latencies and startup session limits"
 )]
 async fn shard_stats(ctx: Context) -> Result<()> {
+    let serving = match ctx.shard_id() {
+        Some(shard_id) => {
+            let shard = ShardLatency {
+                shard_id,
+                latency: ctx.latency().await,
+            };
+            format!("Serving {shard}")
+        }
+        None => "No gateway shard for this context.".into(),
+    };
     let shards = ctx.state().latencies().await;
     let average = ctx
         .state()
@@ -998,7 +1008,10 @@ async fn shard_stats(ctx: Context) -> Result<()> {
         .await
         .map(|value| format!("{:.3} ms", value.as_secs_f64() * 1000.0))
         .unwrap_or_else(|| "no heartbeat data".into());
-    let mut lines = vec![format!("Average of measured local shards: {average}")];
+    let mut lines = vec![
+        serving,
+        format!("Average of measured local shards: {average}"),
+    ];
     if shards.is_empty() {
         lines.push("No local shard runners.".into());
     }

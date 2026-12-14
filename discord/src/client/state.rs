@@ -62,6 +62,14 @@ impl BotState {
         self.gateway.latency().await
     }
 
+    /// Latest heartbeat latency for one local shard. Returns `None` before startup,
+    /// after shutdown, when the shard is absent from this process (for example,
+    /// in another cluster process), or before its first heartbeat acknowledgement.
+    /// A missing sample is never replaced by zero.
+    pub async fn shard_latency(&self, shard_id: u32) -> Option<std::time::Duration> {
+        self.gateway.shard_latency(shard_id).await
+    }
+
     /// Last startup `/gateway/bot` limit snapshot; `None` before a successful fetch.
     /// Counts remain as observed, including after shutdown; a new run clears them.
     pub async fn session_start_limit(&self) -> Option<super::SessionStartLimit> {

@@ -1,7 +1,9 @@
 //! Read-only snapshots of gateway heartbeat measurements and startup limits.
 
 use serenity::gateway::ShardManager;
+use serenity::model::id::ShardId;
 use std::{
+    collections::HashMap,
     fmt,
     sync::{Arc, Weak},
     time::{Duration, SystemTime},
@@ -134,6 +136,22 @@ impl GatewayTelemetry {
     pub(crate) async fn latency(&self) -> Option<Duration> {
         average_latency(&self.latencies().await)
     }
+
+    /// Latest heartbeat sample for one local runner, if available.
+    pub(crate) async fn shard_latency(&self, shard_id: u32) -> Option<Duration> {
+        let manager = self.manager().await?;
+        let runners = manager.runners.lock().await;
+        runner_latency(&runners, shard_id, |runner| runner.latency)
+    }
+}
+
+// Keep the lookup testable without constructing a connected Serenity runner.
+fn runner_latency<R>(
+    runners: &HashMap<ShardId, R>,
+    shard_id: u32,
+    sample: impl FnOnce(&R) -> Option<Duration>,
+) -> Option<Duration> {
+    runners.get(&ShardId(shard_id)).and_then(sample)
 }
 
 fn sorted_samples(samples: impl IntoIterator<Item = (u32, Option<Duration>)>) -> Vec<ShardLatency> {
@@ -166,6 +184,39 @@ mod tests {
 
     fn limit(reset_after: u64) -> serenity::model::gateway::SessionStartLimit {
         serde_json::from_value(serde_json::json!({"total":1000,"remaining":987,"reset_after":reset_after,"max_concurrency":2})).unwrap()
+    }
+
+    #[test]
+    fn shard_latency_reads_the_latest_sample_for_the_requested_runner() {
+        let sample = Duration::from_micros(1234);
+        let mut runners = HashMap::from([
+            (ShardId(0), Some(Duration::from_millis(42))),
+            (ShardId(7), Some(sample)),
+        ]);
+        assert_eq!(runner_latency(&runners, 7, |&d| d), Some(sample));
+
+        runners.insert(ShardId(7), Some(Duration::ZERO));
+        assert_eq!(runner_latency(&runners, 7, |&d| d), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn shard_latency_is_missing_before_the_first_ack() {
+        let runners = HashMap::from([(ShardId(1), Some(Duration::ZERO)), (ShardId(2), None)]);
+        assert_eq!(runner_latency(&runners, 2, |&d| d), None);
+    }
+
+    #[test]
+    fn shard_latency_is_missing_for_a_nonlocal_shard() {
+        let runners = HashMap::from([(ShardId(1), Some(Duration::from_millis(42)))]);
+        assert_eq!(runner_latency(&runners, 2, |&d| d), None);
+    }
+
+    #[tokio::test]
+    async fn shard_latency_is_missing_without_a_manager() {
+        let gateway = GatewayTelemetry::default();
+        assert_eq!(gateway.shard_latency(0).await, None);
+        gateway.0.write().await.manager = Some(Weak::new());
+        assert_eq!(gateway.shard_latency(0).await, None);
     }
 
     #[test]
@@ -282,6 +333,7 @@ mod tests {
         let clone = state.clone();
         assert!(state.latencies().await.is_empty());
         assert_eq!(state.latency().await, None);
+        assert_eq!(state.shard_latency(0).await, None);
         assert_eq!(state.session_start_limit().await, None);
         state.gateway.record_session(&limit(100), UNIX_EPOCH).await;
         let mut snapshot = clone.session_start_limit().await.unwrap();
@@ -291,6 +343,7 @@ mod tests {
         state.gateway.finish().await;
         assert_eq!(clone.session_start_limit().await.unwrap().remaining, 987);
         assert_eq!(clone.latency().await, None);
+        assert_eq!(clone.shard_latency(0).await, None);
     }
 
     #[tokio::test]
@@ -298,6 +351,7 @@ mod tests {
         let bot = crate::ext::commands::Bot::new("!");
         assert!(bot.latencies().await.is_empty());
         assert_eq!(bot.latency().await, None);
+        assert_eq!(bot.shard_latency(0).await, None);
         assert_eq!(bot.session_start_limit().await, None);
     }
 }
