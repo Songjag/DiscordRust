@@ -7,9 +7,9 @@
 **Write Discord bots in Rust the way you write them in discord.py — short, readable, attribute-driven.**
 
 ![Version](https://img.shields.io/badge/version-0.1.0--pre-7C3AED)
-![Rust](https://img.shields.io/badge/Rust-edition%202021-000000?logo=rust&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-1.89%2B%20(edition%202021)-000000?logo=rust&logoColor=white)
 ![serenity](https://img.shields.io/badge/serenity-0.12.5-5865F2)
-![Tests](https://img.shields.io/badge/tests-132%20passing-57F287)
+![Tests](https://img.shields.io/badge/tests-263%20passing-57F287)
 ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 [Features](#-features) · [Installation](#-installation) · [Quick start](#-quick-start) · [Project structure](#-project-structure) · [Documentation](#-documentation)
@@ -46,9 +46,12 @@ The public API uses framework-owned types (`Embed`, `Color`, option builders) in
 - Checks, `before_invoke` / `after_invoke` hooks, global bot checks, centralized `on_error`
 - Cooldowns and **max-concurrency** limits with discord.py semantics (per user / guild / channel / global, `wait` support, shared between both halves of a hybrid command)
 - Dynamic prefixes, mention prefix, per-guild prefixes
+- Nested slash groups, dynamic localization (Translator), paginator with paged help, general event waiters
+- `default_member_permissions` picker visibility, did-you-mean suggestions for unknown commands
 
 **Interactions & UI**
 - Buttons, select menus, views and modals with a stateful, discord.py-like API
+- Components V2 layouts as interaction responses, plus a unified `ctx.response()` builder (content / embeds / view / V2 / ephemeral / files)
 - Full localization: command names, descriptions and even **choice names** per locale
 - Typed slash parameters, including enum parameters via `#[param(choices = [...])]`
 
@@ -64,11 +67,13 @@ The public API uses framework-owned types (`Embed`, `Color`, option builders) in
 
 **Scaling & sync**
 - Sharding: automatic or fixed shard counts, per-guild shard routing
-- Slash command sync control: guild or global scope, plus APIs to clear stale registrations
+- Slash command sync control: guild or global scope, clear-then-sync, plus APIs to clear stale registrations
+- Per-shard latency (`ctx.latency()`, `ctx.shard_id()`), graceful Ctrl-C/SIGTERM shutdown with cog `on_unload` hooks
+- English-default framework messages (configurable, Vietnamese preset included) and an offline `MockContext` behind the `testing` feature
 
 ## 📦 Installation
 
-DiscordRust is **not on crates.io yet**. Use it straight from GitHub:
+DiscordRust is **not on crates.io yet** (minimum Rust version: **1.89**). Use it straight from GitHub:
 
 ```toml
 [dependencies]
@@ -170,7 +175,7 @@ DiscordRust/
 
 - ✅ Core command system (prefix / slash / hybrid), cogs, checks, cooldowns, max-concurrency
 - ✅ UI components, modals, localization, events, voice, guild admin, sharding
-- 🔄 **v0.1.0 release readiness** — public API audit & freeze, documentation polish, examples
+- 🔄 **v0.1.0 release readiness** — Parts 15–16 landed (parity + polish); remaining: live acceptance, license-text confirmation, crates.io decision
 - 📌 After v0.1.0: new features driven by real issues from users
 
 ## 🤝 Contributing

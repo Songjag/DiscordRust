@@ -7,9 +7,14 @@ description = "An async Discord bot framework with prefix and slash commands, co
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Songjag/DiscordRust"
 homepage = "https://weita.org"
+documentation = "https://docs.rs/discord"
 readme = "../README.md"
 keywords = ["discord", "bot", "framework", "async", "commands"]
 categories = ["api-bindings", "asynchronous"]
+
+[features]
+# Offline MockContext test doubles (discord::testing). Dev-only.
+testing = []
 
 [lib]
 name = "discord"
@@ -39,3 +44,7 @@ dashmap = "6"
 tracing = "0.1"
 songbird = { version = "0.6.1", default-features = false, features = ["serenity", "driver", "gateway", "rustls", "tungstenite", "receive"] }
 symphonia = { version = "0.5", features = ["all"] }
+
+[package.metadata.docs.rs]
+features = ["testing"]
+rustdoc-args = ["--cfg", "docsrs"]

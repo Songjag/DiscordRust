@@ -637,6 +637,14 @@ async fn main() -> Result<()> {
     if let Some(guild_id) = guild_id {
         bot = bot.guild_sync(guild_id);
     }
+    if matches!(std::env::var("DEMO_CLEAR_COMMANDS").as_deref(), Ok("1")) {
+        eprintln!("DEMO_CLEAR_COMMANDS=1: clear configured scopes before syncing.");
+        bot = bot.clear_commands_before_sync(true);
+    }
+    if matches!(std::env::var("DEMO_DISABLE_HELP").as_deref(), Ok("1")) {
+        eprintln!("DEMO_DISABLE_HELP=1: automatic help is disabled.");
+        bot = bot.help_command(None);
+    }
     if let Some(count) = parse_demo_shards(std::env::var("DEMO_SHARDS"))? {
         eprintln!("Demo sharding: this process will run {count} shards.");
         bot = bot.shard_count(count);
@@ -2240,6 +2248,7 @@ async fn leave(ctx: Context) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use discord::ext::commands::Command;
 
     #[hybrid(
         check = checks::guild_only(),
@@ -2373,10 +2382,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grouped_cog_preserves_prefix_and_removes_owned_group() {
+    async fn grouped_cog_groups_prefix_and_removes_owned_group() {
         let mut bot = Bot::new("!");
         bot.add_cog(Lookup).await.unwrap();
-        assert!(bot.get_command("lookup-user").await.is_some());
+        assert!(bot.get_command("lookup-user").await.is_none());
+        let prefix = bot.get_group("lookup").await.unwrap();
+        assert!(prefix.get_command("lookup-user").is_some());
+        assert!(prefix
+            .get_command("lookup-user")
+            .unwrap()
+            .description
+            .is_some());
         assert!(bot.app_commands_mut().get_command("ping").is_none());
         assert!(bot
             .app_commands_mut()
@@ -2386,8 +2402,21 @@ mod tests {
             .is_some());
         assert!(bot.add_cog(Lookup).await.is_err());
         bot.remove_cog("Lookup").await.unwrap();
-        assert!(bot.get_command("lookup-user").await.is_none());
+        assert!(bot.get_group("lookup").await.is_none());
         assert!(bot.app_commands_mut().get_group("lookup").is_none());
+
+        let flat = || Command::builder("lookup", Arc::new(|_| Box::pin(async { Ok(()) }))).build();
+        let mut conflict = Bot::new("!");
+        conflict.add_command(flat()).await.unwrap();
+        assert!(conflict.add_cog(Lookup).await.is_err());
+        assert!(conflict.get_command("lookup").await.is_some());
+        assert!(conflict.get_group("lookup").await.is_none());
+        assert!(conflict.app_commands_mut().get_group("lookup").is_none());
+
+        let mut reverse = Bot::new("!");
+        reverse.add_cog(Lookup).await.unwrap();
+        assert!(reverse.add_command(flat()).await.is_err());
+        assert!(reverse.get_group("lookup").await.is_some());
     }
 
     struct SharedHybridCog;

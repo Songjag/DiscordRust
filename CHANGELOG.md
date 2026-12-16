@@ -1,11 +1,36 @@
 # Changelog
 
 Notable changes are grouped here from the implementation and verification history
-in FIXES.md (Đợt 1–11). Version 0.1.0 is being prepared; no release date is set.
+in FIXES.md (Đợt 1–13). Version 0.1.0 is being prepared; no release date is set.
+The 0.1.0 entry below summarises Parts 1–16: the discord.py-style command/cog
+framework, interactions and Components V2, events, voice, guild administration,
+sharding and telemetry, Part 15 parity completion, and Part 16 polish
+(grouped-prefix parity, V2 interaction responses with a unified response
+builder, English-default framework messages with did-you-mean suggestions,
+`default_member_permissions`, a `testing`-feature mock context, and graceful
+shutdown). License texts and crates.io publication remain maintainer decisions.
 
 ## [Unreleased]
 
 ### Added
+
+- Part 16: grouped cogs group the prefix side too (`!prefix show` next to
+  `/prefix show`), bare groups list sub-commands, and flat/group name
+  collisions are registration errors.
+- Part 16: `Context::respond_components_v2` (initial response, edit after
+  acknowledgement, prefix fallback) and `Context::edit_response`; plus the
+  unified `ctx.response()` builder (content, repeatable embeds, boxed view,
+  Components V2, ephemeral, files) with explicit V2 exclusivity errors.
+- Part 16: `FrameworkMessages` with English defaults and a Vietnamese
+  preset, configurable via `Bot::messages(...)`; unknown prefix commands
+  suggest the closest visible name.
+- Part 16: `default_member_permissions = "MANAGE_GUILD"` attribute option on
+  `#[slash]`, `#[hybrid]` and cog methods, validated at compile time.
+- Part 16: `discord::testing::MockContext` behind the off-by-default
+  `testing` feature, recording outbound calls for offline handler tests.
+- Part 16: graceful shutdown on Ctrl-C/SIGTERM — refuse new invocations,
+  close shards/waiters/tasks, run cog `on_unload` hooks; second signal
+  forces exit.
 
 - Part 15: four paired payload contract fixtures, ten repaired offline doctests
   (no ignored examples), a matching embed demo, and reconciled parity documentation.
@@ -76,6 +101,9 @@ in FIXES.md (Đợt 1–11). Version 0.1.0 is being prepared; no release date is
 
 ### Changed
 
+- Part 16: framework-owned strings and lifecycle/sync logs default to
+  English; the previous Vietnamese wording is available as
+  `FrameworkMessages::vietnamese()`.
 - Command and interaction helpers share the framework's `Context`, error types
   and model/option builders, with documented Serenity and Songbird escape hatches.
 - Command-tree synchronization plans guild/global replacements together and

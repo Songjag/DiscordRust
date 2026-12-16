@@ -58,6 +58,7 @@ use crate::ext::commands::command::{
 };
 use crate::ext::commands::context::Context;
 use crate::ext::commands::group::CommandGroup;
+use crate::ext::commands::messages::FrameworkMessages;
 use crate::gateway::{EventHandler as GatewayEventHandler, Intents};
 use crate::model::UserId;
 use std::future::Future;
@@ -201,6 +202,11 @@ pub struct Bot {
     status: crate::model::Status,
     owner_ids: Vec<UserId>,
     guild_sync: Option<GuildId>,
+    clear_commands_before_sync: bool,
+    messages: FrameworkMessages,
+    /// `None` installs the default, `Some(None)` disables help, and
+    /// `Some(Some(command))` installs a custom help command at startup.
+    help_command: Option<Option<Command>>,
     /// Token supplied via the builder (used by `start()`).
     token: Option<String>,
     registry: Arc<RwLock<Registry>>,
@@ -280,6 +286,9 @@ impl Bot {
             status: crate::model::Status::Online,
             owner_ids: Vec::new(),
             guild_sync: None,
+            clear_commands_before_sync: false,
+            messages: FrameworkMessages::default(),
+            help_command: None,
             token: None,
             registry: Arc::new(RwLock::new(Registry::new())),
             tree: CommandTree::new(),
@@ -407,6 +416,19 @@ impl Bot {
         self
     }
 
+    /// Set the framework-owned user-facing strings (default help, default
+    /// error replies, unknown-command suggestions). Defaults are English;
+    /// see [`FrameworkMessages::vietnamese`] for the legacy wording.
+    pub fn messages(mut self, messages: FrameworkMessages) -> Self {
+        self.messages = messages;
+        self
+    }
+
+    /// The framework-owned strings currently configured.
+    pub fn framework_messages(&self) -> &FrameworkMessages {
+        &self.messages
+    }
+
     /// Set gateway intents; the defaults include guilds, messages, DMs, reactions, and message content.
     pub fn intents(mut self, intents: Intents) -> Self {
         self.intents = intents;
@@ -494,6 +516,28 @@ impl Bot {
     /// (instant) instead of globally (can take up to an hour).
     pub fn guild_sync(mut self, guild_id: GuildId) -> Self {
         self.guild_sync = Some(guild_id);
+        self
+    }
+
+    /// Clear existing global and development-guild commands before each initial
+    /// command-tree synchronization. Default: `false`.
+    ///
+    /// The cleared scopes are exactly those returned by
+    /// [`CommandTree::clear_all`]; unrelated guilds are not touched. If clearing
+    /// or syncing fails, the next `Ready` event retries the complete operation.
+    pub fn clear_commands_before_sync(mut self, yes: bool) -> Self {
+        self.clear_commands_before_sync = yes;
+        self
+    }
+
+    /// Choose the help command installed when the bot starts.
+    ///
+    /// The builder distinguishes three states: not calling this method installs
+    /// the standard help command, `help_command(None)` disables automatic help,
+    /// and `help_command(Some(command))` registers that command as `help`.
+    /// Existing registrations named `help` are never replaced.
+    pub fn help_command(mut self, command: Option<Command>) -> Self {
+        self.help_command = Some(command);
         self
     }
 
@@ -627,11 +671,16 @@ impl Bot {
     pub async fn add_default_help(&self) -> Result<()> {
         let registry = Arc::downgrade(self.committed_registry.as_ref().unwrap_or(&self.registry));
         let prefix = self.prefix.clone();
+        let help_title = self.messages.help_title.clone();
+        let help_footer = self.messages.help_footer.clone();
+        let help_description = self.messages.help_description.clone();
         let command = Command::builder(
             "help",
             Arc::new(move |ctx| {
                 let registry = registry.clone();
                 let prefix = prefix.clone();
+                let help_title = help_title.clone();
+                let help_footer = help_footer.clone();
                 Box::pin(async move {
                     let registry = registry
                         .upgrade()
@@ -667,9 +716,13 @@ impl Bot {
                     lines.sort();
                     lines.dedup();
                     drop(registry);
-                    let mut content = String::from("**Commands**\n");
+                    let mut content = format!("{help_title}\n");
                     for line in lines {
                         content.extend(line.chars().take(1800));
+                        content.push('\n');
+                    }
+                    if !help_footer.is_empty() {
+                        content.push_str(&help_footer);
                         content.push('\n');
                     }
                     let pages = crate::ui::Paginator::from_lines([content], 1900)?
@@ -679,7 +732,7 @@ impl Bot {
                 })
             }),
         )
-        .description("List available commands")
+        .description(help_description)
         .build();
         let mut registry = self.registry.write().await;
         if !registry.commands.contains_key("help") && !registry.groups.contains_key("help") {
@@ -689,6 +742,23 @@ impl Bot {
             }
         }
         Ok(())
+    }
+
+    async fn install_help_command(&self) -> Result<()> {
+        match &self.help_command {
+            None => self.add_default_help().await,
+            Some(None) => Ok(()),
+            Some(Some(command)) => {
+                if self.get_command("help").await.is_some()
+                    || self.get_group("help").await.is_some()
+                {
+                    return Ok(());
+                }
+                let mut command = command.clone();
+                command.name = "help".to_owned();
+                self.add_command(command).await
+            }
+        }
     }
 
     /// Register a prefix command group.
@@ -823,7 +893,19 @@ impl Bot {
 
     /// Look up a registered command by name or alias.
     pub async fn get_command(&self, name: &str) -> Option<Command> {
-        self.registry.read().await.commands.get(name).cloned()
+        let registry = self.registry.read().await;
+        if let Some(command) = registry.commands.get(name) {
+            return Some(command.clone());
+        }
+        // Grouped children resolve through "group child" (Part 16 parity).
+        let (parent, child) = name.split_once(' ')?;
+        let found = registry
+            .groups
+            .get(parent)?
+            .commands()
+            .find(|command| command.all_names().any(|alias| alias == child))
+            .cloned();
+        found
     }
 
     /// Look up a command group by name.
@@ -960,12 +1042,19 @@ impl Bot {
     /// Connect to Discord and process events until shutdown.
     ///
     /// Per DESIGN.md: `Bot::new("!").run(env("DISCORD_TOKEN")?).await`
+    ///
+    /// Graceful shutdown: Ctrl-C (and SIGTERM on Unix) stops new command
+    /// invocations, signals background tasks, closes shard connections and
+    /// waiters, detaches tasks, then runs every cog's `on_unload` hook
+    /// before returning `Ok(())`. A second signal during shutdown forces
+    /// immediate process exit (code 130).
     pub async fn run(&self, token: impl AsRef<str>) -> Result<()> {
         use songbird::SerenityInit;
         let shard_start = self.shards.validate()?;
-        self.add_default_help().await?;
+        self.install_help_command().await?;
         let intents = self.effective_intents();
         let (task_shutdown, task_signal) = watch::channel(false);
+        let shutting_down = Arc::new(AtomicBool::new(false));
         let tasks = self.tasks.clone();
         let task_cleanup = tasks.clone();
         let voice_manager = self.voice_manager.clone();
@@ -982,6 +1071,9 @@ impl Bot {
             mention_prefix: self.mention_prefix,
             owner_ids: self.owner_ids.clone(),
             guild_sync: self.guild_sync,
+            clear_commands_before_sync: self.clear_commands_before_sync,
+            messages: self.messages.clone(),
+            shutting_down: shutting_down.clone(),
             state: Arc::new(OnceCell::new()),
             synced: AtomicBool::new(false),
             global_checks: self.global_checks.clone(),
@@ -1030,15 +1122,26 @@ impl Bot {
         // while auto-sharding fetches /gateway/bot must not be silently lost:
         // Serenity's shutdown_all is a no-op until a runner exists.
         let shards = client.shard_manager.clone();
-        let shutdown = async {
-            tokio::signal::ctrl_c().await?;
-            eprintln!("⏹  Đang tắt bot...");
-            let _ = task_shutdown.send(true);
+        let shutdown_shards = shards.clone();
+        let shutdown_flag = shutting_down.clone();
+        let task_shutdown_signal = task_shutdown.clone();
+        let shutdown = async move {
+            wait_for_shutdown_signal().await?;
+            eprintln!("⏹  Shutting down...");
+            shutdown_flag.store(true, Ordering::SeqCst);
+            // A second signal forces immediate exit instead of hanging on
+            // a stuck unload hook or shard close.
+            tokio::spawn(async {
+                let _ = wait_for_shutdown_signal().await;
+                eprintln!("⏹  Second signal received; exiting immediately.");
+                std::process::exit(130);
+            });
+            let _ = task_shutdown_signal.send(true);
             let mut poll = tokio::time::interval(std::time::Duration::from_millis(50));
-            while shards.shards_instantiated().await.is_empty() {
+            while shutdown_shards.shards_instantiated().await.is_empty() {
                 poll.tick().await;
             }
-            shards.shutdown_all().await;
+            shutdown_shards.shutdown_all().await;
             std::io::Result::Ok(())
         };
         let result = tokio::select! {
@@ -1055,6 +1158,15 @@ impl Bot {
         for task in &task_cleanup {
             task.detach(&task_signal).await;
         }
+        // Cog unload hooks run last, after shards/tasks/waiters are closed.
+        // A failing hook is logged, never masks the run result.
+        let mut cog_names: Vec<&String> = self.cogs.keys().collect();
+        cog_names.sort();
+        for name in cog_names {
+            if let Err(error) = self.cogs[name].on_unload().await {
+                eprintln!("⚠️  Cog `{name}` on_unload failed: {error}");
+            }
+        }
         result
     }
 }
@@ -1063,32 +1175,41 @@ impl Bot {
 
 /// Text the framework replies with when a command fails and no handler exists.
 /// `None` = stay silent.
-fn default_error_reply(err: &Error, command: &str) -> Option<String> {
+fn default_error_reply(messages: &FrameworkMessages, err: &Error, command: &str) -> Option<String> {
+    let render = FrameworkMessages::render;
     Some(match err {
-        Error::Check(CheckError::BotMissingPermission { permission }) => {
-            format!("❌ Bot không đủ quyền: {permission}.")
-        }
-        Error::Check(_) => "❌ Bạn không dùng được lệnh này.".to_owned(),
-        Error::Cooldown(cd) => format!(
-            "⏳ Chờ **{:.1}s** nữa rồi dùng lại lệnh này.",
-            cd.retry_after.as_secs_f64()
+        Error::Check(CheckError::BotMissingPermission { permission }) => render(
+            &messages.bot_missing_permission,
+            &[("permission", permission)],
+        ),
+        Error::Check(_) => messages.check_failed.clone(),
+        Error::Cooldown(cd) => render(
+            &messages.cooldown,
+            &[("seconds", &format!("{:.1}", cd.retry_after.as_secs_f64()))],
         ),
         Error::Conversion(ConversionError::ParseFailed {
             input,
             target_type,
             reason,
-        }) => {
-            format!("❌ Giá trị `{input}` không hợp lệ (cần `{target_type}`): {reason}")
-        }
-        Error::Conversion(ConversionError::MissingArgument { target_type }) => {
-            format!("❌ Thiếu tham số `{target_type}` cho lệnh `{command}`.")
-        }
-        Error::Conversion(ConversionError::EntityNotFound { entity_type, input }) => {
-            format!("❌ Không tìm thấy {entity_type} `{input}`.")
-        }
+        }) => render(
+            &messages.invalid_argument,
+            &[
+                ("input", input),
+                ("target_type", target_type),
+                ("reason", reason),
+            ],
+        ),
+        Error::Conversion(ConversionError::MissingArgument { target_type }) => render(
+            &messages.missing_argument,
+            &[("target_type", target_type), ("command", command)],
+        ),
+        Error::Conversion(ConversionError::EntityNotFound { entity_type, input }) => render(
+            &messages.entity_not_found,
+            &[("entity_type", entity_type), ("input", input)],
+        ),
         other => {
-            eprintln!("💥 Lỗi trong lệnh `{command}`: {other}");
-            "💥 Có lỗi xảy ra!".to_owned()
+            eprintln!("💥 Error in command `{command}`: {other}");
+            messages.generic_error.clone()
         }
     })
 }
@@ -1116,6 +1237,112 @@ impl serenity::client::RawEventHandler for RawEventForwarder {
     }
 }
 
+fn group_command_listing(
+    messages: &FrameworkMessages,
+    prefix: &str,
+    group: &CommandGroup,
+) -> String {
+    let mut commands: Vec<_> = group.commands().collect();
+    commands.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    let mut text = format!(
+        "{}\n",
+        FrameworkMessages::render(
+            &messages.group_subcommands,
+            &[("prefix", prefix), ("group", &group.name)]
+        )
+    );
+    for command in commands {
+        text.push_str(&format!(
+            "`{prefix}{} {}` — {}\n",
+            group.name,
+            command.name,
+            command.description.as_deref().unwrap_or("")
+        ));
+    }
+    text
+}
+
+/// Levenshtein edit distance over Unicode scalar values.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = previous[j] + usize::from(ca != cb);
+            current[j + 1] = substitution.min(previous[j + 1] + 1).min(current[j] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()]
+}
+
+/// Closest registered name within a small edit distance, or `None` when
+/// nothing is close enough to suggest. Ties break alphabetically because
+/// callers pass a sorted name list and only strictly smaller distances win.
+fn closest_command_name<'a>(
+    attempted: &str,
+    names: &[&'a str],
+    case_insensitive: bool,
+) -> Option<&'a str> {
+    let attempted_key = if case_insensitive {
+        attempted.to_lowercase()
+    } else {
+        attempted.to_owned()
+    };
+    let mut best: Option<(&str, usize)> = None;
+    for name in names {
+        let key = if case_insensitive {
+            name.to_lowercase()
+        } else {
+            (*name).to_owned()
+        };
+        let distance = edit_distance(&attempted_key, &key);
+        if distance == 0 || distance > 2 {
+            continue;
+        }
+        if best.is_none_or(|(_, best_distance)| distance < best_distance) {
+            best = Some((name, distance));
+        }
+    }
+    best.map(|(name, _)| name)
+}
+
+async fn clear_then_sync<C, S, CFut, SFut, Cleared, Synced>(
+    enabled: bool,
+    clear: C,
+    sync: S,
+) -> Result<(Option<Cleared>, Synced)>
+where
+    C: FnOnce() -> CFut,
+    CFut: Future<Output = Result<Cleared>>,
+    S: FnOnce() -> SFut,
+    SFut: Future<Output = Result<Synced>>,
+{
+    let cleared = if enabled { Some(clear().await?) } else { None };
+    let synced = sync().await?;
+    Ok((cleared, synced))
+}
+
+/// Wait for Ctrl-C, plus SIGTERM on Unix.
+async fn wait_for_shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await
+    }
+}
+
 struct Dispatcher {
     registry: Arc<RwLock<Registry>>,
     tree: Arc<CommandTree>,
@@ -1129,6 +1356,10 @@ struct Dispatcher {
     mention_prefix: bool,
     owner_ids: Vec<UserId>,
     guild_sync: Option<GuildId>,
+    clear_commands_before_sync: bool,
+    messages: FrameworkMessages,
+    /// Set on shutdown signal; new command invocations are refused.
+    shutting_down: Arc<AtomicBool>,
     /// Built lazily from the first event's serenity context.
     state: Arc<OnceCell<Arc<BotState>>>,
     /// Slash commands are synced once, not on every reconnect.
@@ -1161,7 +1392,7 @@ impl Dispatcher {
                                 owners.push(owner.id);
                             }
                         }
-                        Err(e) => eprintln!("⚠️  Không lấy được owner của bot: {e}"),
+                        Err(e) => eprintln!("⚠️  Could not fetch the bot owner: {e}"),
                     }
                 }
                 let http = crate::http::Http::new(Arc::clone(&ctx.http));
@@ -1233,17 +1464,26 @@ impl Dispatcher {
     /// treating the sync as done.
     async fn sync_slash(&self, ctx: &serenity::client::Context) -> bool {
         let http = crate::http::Http::new(Arc::clone(&ctx.http));
-        match self.tree.sync_all(&http, self.guild_sync).await {
-            Ok(written) => {
+        let result = clear_then_sync(
+            self.clear_commands_before_sync,
+            || CommandTree::clear_all(&http, self.guild_sync),
+            || self.tree.sync_all(&http, self.guild_sync),
+        )
+        .await;
+        match result {
+            Ok((cleared, written)) => {
+                if let Some(scopes) = cleared {
+                    eprintln!("Cleared application-command scopes: {scopes:?}");
+                }
                 for (target, count) in written {
                     let scope =
-                        target.map_or_else(|| "toàn cục".to_owned(), |id| format!("guild {id}"));
-                    eprintln!("🔄 Đã sync {count} application command ({scope})");
+                        target.map_or_else(|| "global".to_owned(), |id| format!("guild {id}"));
+                    eprintln!("Synced {count} application commands ({scope})");
                 }
                 true
             }
             Err(error) => {
-                eprintln!("⚠️ Không đồng bộ application command: {error}");
+                eprintln!("Application-command synchronization failed: {error}");
                 false
             }
         }
@@ -1261,6 +1501,7 @@ impl Dispatcher {
         for check in &self.global_checks {
             if let Err(err) = check.run(&cmd_ctx).await {
                 Self::handle_command_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1277,6 +1518,7 @@ impl Dispatcher {
         if let Some(cog_check) = &cmd.cog_check {
             if let Err(err) = cog_check(cmd_ctx.clone()).await {
                 Self::handle_command_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1293,6 +1535,7 @@ impl Dispatcher {
         for check in &cmd.checks {
             if let Err(err) = check.run(&cmd_ctx).await {
                 Self::handle_command_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1313,6 +1556,7 @@ impl Dispatcher {
             Ok(permit) => permit,
             Err(err) => {
                 Self::handle_command_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1329,6 +1573,7 @@ impl Dispatcher {
             Ok(prepared) => prepared,
             Err(err) => {
                 Self::handle_command_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1345,6 +1590,7 @@ impl Dispatcher {
         // (discord.py order), so a rejected invocation runs no hooks.
         if let Err(err) = cmd.consume_cooldown(&cmd_ctx).await {
             Self::handle_command_error(
+                &self.messages,
                 &self.on_error,
                 &cmd.cog_error,
                 &cmd.error_handler,
@@ -1360,6 +1606,7 @@ impl Dispatcher {
         if let Some(before) = &self.before_invoke {
             if let Err(err) = before(cmd_ctx.clone()).await {
                 Self::handle_command_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1376,6 +1623,7 @@ impl Dispatcher {
         if let Some(cog_before) = &cmd.cog_before_invoke {
             if let Err(err) = cog_before(cmd_ctx.clone()).await {
                 Self::handle_command_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1405,6 +1653,7 @@ impl Dispatcher {
         // Handle error if command failed
         if let Err(err) = result {
             Self::handle_command_error(
+                &self.messages,
                 &self.on_error,
                 &cmd.cog_error,
                 &cmd.error_handler,
@@ -1431,6 +1680,7 @@ impl Dispatcher {
         for check in &self.global_checks {
             if let Err(err) = check.run(&cmd_ctx).await {
                 Self::handle_slash_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1447,6 +1697,7 @@ impl Dispatcher {
         if let Some(cog_check) = &cmd.cog_check {
             if let Err(err) = cog_check(cmd_ctx.clone()).await {
                 Self::handle_slash_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1463,6 +1714,7 @@ impl Dispatcher {
         for check in &cmd.checks {
             if let Err(err) = check.run(&cmd_ctx).await {
                 Self::handle_slash_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1478,6 +1730,7 @@ impl Dispatcher {
         // Reject malformed/stale payloads before hooks or cooldown consumption.
         if let Err(err) = cmd.validate_options(&cmd_ctx) {
             Self::handle_slash_error(
+                &self.messages,
                 &self.on_error,
                 &cmd.cog_error,
                 &cmd.error_handler,
@@ -1497,6 +1750,7 @@ impl Dispatcher {
             Ok(permit) => permit,
             Err(err) => {
                 Self::handle_slash_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1521,6 +1775,7 @@ impl Dispatcher {
                 .await
             {
                 Self::handle_slash_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1537,6 +1792,7 @@ impl Dispatcher {
         if let Some(before) = &self.before_invoke {
             if let Err(err) = before(cmd_ctx.clone()).await {
                 Self::handle_slash_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1553,6 +1809,7 @@ impl Dispatcher {
         if let Some(cog_before) = &cmd.cog_before_invoke {
             if let Err(err) = cog_before(cmd_ctx.clone()).await {
                 Self::handle_slash_error(
+                    &self.messages,
                     &self.on_error,
                     &cmd.cog_error,
                     &cmd.error_handler,
@@ -1586,6 +1843,7 @@ impl Dispatcher {
         let callback_succeeded = result.is_ok();
         if let Err(err) = result {
             Self::handle_slash_error(
+                &self.messages,
                 &self.on_error,
                 &cmd.cog_error,
                 &cmd.error_handler,
@@ -1600,6 +1858,7 @@ impl Dispatcher {
     }
 
     async fn handle_command_error(
+        messages: &FrameworkMessages,
         on_error: &Option<CommandErrorHandler>,
         cog_error: &Option<CommandErrorHandler>,
         cmd_error_handler: &Option<CommandErrorHandler>,
@@ -1629,12 +1888,13 @@ impl Dispatcher {
         }
 
         // Default error reply
-        if let Some(text) = default_error_reply(&err, invoked_with) {
+        if let Some(text) = default_error_reply(messages, &err, invoked_with) {
             let _ = cmd_ctx.send_ephemeral(text).await;
         }
     }
 
     async fn handle_slash_error(
+        messages: &FrameworkMessages,
         on_error: &Option<CommandErrorHandler>,
         cog_error: &Option<CommandErrorHandler>,
         cmd_error_handler: &Option<CommandErrorHandler>,
@@ -1664,7 +1924,7 @@ impl Dispatcher {
         }
 
         // Default error reply
-        if let Some(text) = default_error_reply(&err, name) {
+        if let Some(text) = default_error_reply(messages, &err, name) {
             let _ = cmd_ctx.send_ephemeral(text).await;
         }
     }
@@ -1676,7 +1936,7 @@ impl serenity::client::EventHandler for Dispatcher {
         let state = self.state(&ctx).await;
         state.set_self_id(ready.user.id).await;
         eprintln!(
-            "✅ Đã đăng nhập: {} (prefix '{}', shard {})",
+            "✅ Logged in as {} (prefix '{}', shard {})",
             ready.user.name, self.prefix, ctx.shard_id
         );
 
@@ -1694,6 +1954,9 @@ impl serenity::client::EventHandler for Dispatcher {
     }
 
     async fn message(&self, ctx: serenity::client::Context, msg: Message) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
         let state = self.state(&ctx).await;
         state.messages.dispatch(&msg);
         // Preserve framework behavior while making the raw message event
@@ -1741,18 +2004,7 @@ impl serenity::client::EventHandler for Dispatcher {
                         format!("{name} {sub}"),
                     ),
                     None => {
-                        let mut subs: Vec<&str> =
-                            group.commands().map(|c| c.name.as_str()).collect();
-                        subs.sort_unstable();
-                        let text = format!(
-                            "Lệnh con của `{}{}`: {}",
-                            self.prefix,
-                            group.name,
-                            subs.iter()
-                                .map(|s| format!("`{s}`"))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
+                        let text = group_command_listing(&self.messages, &self.prefix, group);
                         drop(reg);
                         let _ = msg.channel_id.say(&ctx.http, text).await;
                         return;
@@ -1761,7 +2013,38 @@ impl serenity::client::EventHandler for Dispatcher {
             } else if let Some(cmd) = reg.commands.get(&lookup) {
                 (cmd.clone(), rest.trim().to_owned(), name.to_owned())
             } else {
-                return; // Unknown command → silent (DESIGN.md §9).
+                // Unknown command: suggest the closest visible name, if any
+                // (Section 16); otherwise stay silent (DESIGN.md §9).
+                let suggestion = {
+                    let mut names: Vec<&str> = reg
+                        .commands
+                        .values()
+                        .filter(|cmd| !cmd.hidden && cmd.enabled)
+                        .map(|cmd| cmd.name.as_str())
+                        .collect();
+                    names.extend(
+                        reg.groups
+                            .values()
+                            .filter(|group| group.commands().any(|cmd| !cmd.hidden && cmd.enabled))
+                            .map(|group| group.name.as_str()),
+                    );
+                    names.sort_unstable();
+                    names.dedup();
+                    closest_command_name(name, &names, self.case_insensitive).map(str::to_owned)
+                };
+                if let Some(suggestion) = suggestion {
+                    let text = FrameworkMessages::render(
+                        &self.messages.unknown_command,
+                        &[
+                            ("prefix", &self.prefix),
+                            ("command", name),
+                            ("suggestion", &suggestion),
+                        ],
+                    );
+                    drop(reg);
+                    let _ = msg.channel_id.say(&ctx.http, text).await;
+                }
+                return;
             }
         };
 
@@ -2362,6 +2645,9 @@ impl serenity::client::EventHandler for Dispatcher {
     }
 
     async fn interaction_create(&self, ctx: serenity::client::Context, interaction: Interaction) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
         let state = self.state(&ctx).await;
         if let Interaction::Autocomplete(mut autocomplete) = interaction.clone() {
             use crate::app_commands::autocomplete::{focused_parameter, response, run_provider};
@@ -2437,6 +2723,7 @@ impl serenity::client::EventHandler for Dispatcher {
             if let Err(error) = result {
                 let handler = menu.and_then(|menu| menu.error_handler.clone());
                 Self::handle_slash_error(
+                    &self.messages,
                     &self.on_error,
                     &None,
                     &handler,
@@ -2454,8 +2741,16 @@ impl serenity::client::EventHandler for Dispatcher {
             Err(error) => {
                 let name = inter.data.name.clone();
                 let command_ctx = Context::new_slash(inter, state, ctx.clone());
-                Self::handle_slash_error(&self.on_error, &None, &None, command_ctx, error, &name)
-                    .await;
+                Self::handle_slash_error(
+                    &self.messages,
+                    &self.on_error,
+                    &None,
+                    &None,
+                    command_ctx,
+                    error,
+                    &name,
+                )
+                .await;
                 return;
             }
         };
@@ -2776,6 +3071,9 @@ mod tests {
             mention_prefix: true,
             owner_ids: vec![],
             guild_sync: None,
+            clear_commands_before_sync: false,
+            messages: FrameworkMessages::default(),
+            shutting_down: Arc::new(AtomicBool::new(false)),
             state: Arc::new(OnceCell::new()),
             synced: AtomicBool::new(false),
             global_checks: Vec::new(),
@@ -3271,22 +3569,123 @@ mod tests {
         assert!(bot.get_command("help").await.is_some());
     }
 
+    #[tokio::test]
+    async fn help_command_builder_supports_default_custom_and_disabled() {
+        let default = Bot::new("!");
+        default.install_help_command().await.unwrap();
+        assert_eq!(
+            default
+                .get_command("help")
+                .await
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("List available commands")
+        );
+
+        let custom = Command::builder("custom", Arc::new(|_| Box::pin(async { Ok(()) })))
+            .description("configured help")
+            .build();
+        let configured = Bot::new("!").help_command(Some(custom));
+        configured.install_help_command().await.unwrap();
+        let installed = configured.get_command("help").await.unwrap();
+        assert_eq!(installed.name, "help");
+        assert_eq!(installed.description.as_deref(), Some("configured help"));
+
+        let disabled = Bot::new("!").help_command(None);
+        disabled.install_help_command().await.unwrap();
+        assert!(disabled.get_command("help").await.is_none());
+        assert!(disabled.get_group("help").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn clear_before_sync_preserves_order_and_failure_semantics() {
+        let events = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let clear_events = events.clone();
+        let sync_events = events.clone();
+        let (cleared, synced) = clear_then_sync(
+            true,
+            || async move {
+                clear_events.lock().await.push("clear");
+                Ok::<_, Error>(vec!["global"])
+            },
+            || async move {
+                sync_events.lock().await.push("sync");
+                Ok::<_, Error>(7)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(cleared, Some(vec!["global"]));
+        assert_eq!(synced, 7);
+        assert_eq!(*events.lock().await, ["clear", "sync"]);
+
+        let sync_ran = Arc::new(AtomicBool::new(false));
+        let sync_flag = sync_ran.clone();
+        let result = clear_then_sync(
+            true,
+            || async { Err::<Vec<()>, _>(Error::other("clear failed")) },
+            || async move {
+                sync_flag.store(true, Ordering::SeqCst);
+                Ok::<_, Error>(())
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(!sync_ran.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn error_replies() {
         let missing = Error::Conversion(ConversionError::MissingArgument { target_type: "a" });
-        assert!(default_error_reply(&missing, "add")
-            .unwrap()
-            .contains("`a`"));
+        assert!(
+            default_error_reply(&FrameworkMessages::default(), &missing, "add")
+                .unwrap()
+                .contains("`a`")
+        );
         let cd = Error::Cooldown(crate::error::CooldownError {
             retry_after: std::time::Duration::from_secs(3),
         });
-        assert!(default_error_reply(&cd, "daily").unwrap().contains("3.0s"));
+        assert!(
+            default_error_reply(&FrameworkMessages::default(), &cd, "daily")
+                .unwrap()
+                .contains("3.0s")
+        );
         let forbidden = CheckError::BotMissingPermission {
             permission: "MANAGE_MESSAGES for purge (Discord returned HTTP 403)".into(),
         }
         .into();
-        assert!(default_error_reply(&forbidden, "purge")
+        assert!(
+            default_error_reply(&FrameworkMessages::default(), &forbidden, "purge")
+                .unwrap()
+                .contains("MANAGE_MESSAGES")
+        );
+        let vietnamese = FrameworkMessages::vietnamese();
+        assert!(default_error_reply(&vietnamese, &forbidden, "purge")
             .unwrap()
-            .contains("MANAGE_MESSAGES"));
+            .contains("không đủ quyền"));
+    }
+
+    #[test]
+    fn did_you_mean_suggests_only_close_names() {
+        let names = ["daily", "help", "ping", "prefix"];
+        assert_eq!(closest_command_name("pign", &names, true), Some("ping"));
+        assert_eq!(closest_command_name("PING", &names, true), None);
+        assert_eq!(closest_command_name("xyzzy", &names, true), None);
+        assert_eq!(closest_command_name("hepl", &names, true), Some("help"));
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn group_listing_uses_message_template() {
+        let mut group = CommandGroup::new("prefix");
+        group.add_command(
+            Command::builder("show", Arc::new(|_| Box::pin(async { Ok(()) })))
+                .description("Show prefix")
+                .build(),
+        );
+        let text = group_command_listing(&FrameworkMessages::default(), "!", &group);
+        assert!(text.starts_with("Subcommands for `!prefix`:"));
+        assert!(text.contains("`!prefix show` — Show prefix"));
     }
 }

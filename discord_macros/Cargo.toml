@@ -7,6 +7,7 @@ description = "Procedural macros for DiscordRust commands, cogs, events, views, 
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Songjag/DiscordRust"
 homepage = "https://weita.org"
+documentation = "https://docs.rs/discord_macros"
 readme = "../README.md"
 keywords = ["discord", "macros", "bot", "commands"]
 categories = ["development-tools::procedural-macro-helpers"]
@@ -19,3 +20,6 @@ syn       = { version = "2", features = ["full", "extra-traits"] }
 quote     = "1"
 proc-macro2 = "1"
 darling   = "0.20"
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]

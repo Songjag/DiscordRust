@@ -30,10 +30,9 @@ async fn main() -> Result<()> {
 Macro sinh **constructor**: `ping()` trả về một `Command`; không tự đăng ký. `#[setup]` giữ nguyên một hàm async thông thường: vẫn phải gọi hàm setup đó trước `run`.
 
 - `!ping`, `?ping` và mention bot đều được nhận diện khi bật như trên. Prefix dài hơn được ưu tiên nếu chồng nhau.
-- `run(token)` tự cài `help` nếu bạn chưa đăng ký lệnh/nhóm tên `help`. Help liệt kê lệnh prefix và lệnh con, bỏ lệnh ẩn hoặc bị vô hiệu hóa; không liệt kê slash-only.
-- Có thể gọi `bot.add_default_help().await?` trước để cài sớm hoặc đăng ký help riêng.
-- `guild_sync(id)` đồng bộ slash global vào server dev; nếu không cấu hình thì đồng bộ global.
-- Sync/xoá bằng tay qua `CommandTree`: `tree.sync_all(&http, guild_sync).await?` chạy lại đúng kế hoạch sync của bot (trả về các cặp `(scope, số lệnh)` đã ghi) — dùng cho công cụ bảo trì hoặc lệnh admin. Xoá lệnh là thao tác tường minh, framework không tự gọi: `CommandTree::clear_commands(&http, CommandScope::Global).await?`, `CommandScope::Guild(id)`, hoặc `CommandTree::clear_all(&http, guild_sync).await?` (xoá global + guild đích sync; các guild bot chỉ tham gia KHÔNG bị đụng vào). Có sẵn example: `DISCORD_TOKEN=... cargo run --example clear_commands -- global|guild <id>|all` — không cần mở gateway, hợp để dọn đăng ký cũ bị stale.
+- `run(token)` tự cài `help` nếu bạn chưa đăng ký lệnh/nhóm tên `help`. Help liệt kê lệnh prefix và lệnh con, bỏ lệnh ẩn hoặc bị vô hiệu hóa; không liệt kê slash-only. Gọi `.help_command(None)` để tắt auto-help, hoặc `.help_command(Some(command))` để đăng ký `Command` đã build dưới tên `help`; help đã đăng ký không bị ghi đè. `bot.add_default_help().await?` vẫn cài mặc định sớm.
+- `guild_sync(id)` đồng bộ slash global vào server dev; nếu không cấu hình thì đồng bộ global. Mặc định sync giữ hành vi cũ. `.clear_commands_before_sync(true)` xoá global + guild dev đã cấu hình **trước** lần sync đầu, ghi scope đã xoá và retry toàn bộ nếu thất bại; không xoá các guild khác.
+- Sync/xoá bằng tay qua `CommandTree`: `tree.sync_all(&http, guild_sync).await?` chạy lại đúng kế hoạch sync của bot (trả về các cặp `(scope, số lệnh)` đã ghi) — dùng cho công cụ bảo trì hoặc lệnh admin. Ngoài tuỳ chọn clear-before-sync ở trên, xoá trực tiếp luôn tường minh: `CommandTree::clear_commands(&http, CommandScope::Global).await?`, `CommandScope::Guild(id)`, hoặc `CommandTree::clear_all(&http, guild_sync).await?`. Có sẵn example `clear_commands`. Bot demo nhận `DEMO_CLEAR_COMMANDS=1` và `DEMO_DISABLE_HELP=1` để minh hoạ hai tuỳ chọn mới.
 - Builder cũ vẫn có thể dùng `.token(...).prefix(...).build().await?`, sau đó `bot.start().await`. Không gọi `bot.run()` thiếu token.
 - Prefix cần `MESSAGE_CONTENT`; bật privileged intent tương ứng trong Developer Portal. Event thành viên cần `GUILD_MEMBERS`. Slash không cần thêm member intent chỉ để được gọi.
 
@@ -1600,3 +1599,96 @@ render input embed đó; phối hợp `/demo nested ping`, `!poll-results`,
 `!webhook-thread` để nghiệm thu live theo checklist Đợt 11 cuối FIXES.md.
 PORTING_GAPS hiện chỉ giữ platform-limit group làm các khoảng trống còn lại;
 các giới hạn API/stack được ghi riêng cùng tính năng đã hoàn thành.
+
+## Part 16 — Polish & sẵn sàng phát hành
+
+### Cog có group: prefix ngang hàng slash
+
+Cog khai `#[cog(group = "prefix")]` gom cả hai phía: `/prefix show` và
+`!prefix show`. Gõ trơ `!prefix` sẽ nhận danh sách lệnh con. Lệnh phẳng
+trùng tên với group là lỗi đăng ký, không bao giờ bị che lặng lẽ.
+
+### Components V2 interaction response và response builder hợp nhất
+
+`ctx.respond_components_v2(layout).await` trả layout làm chính
+interaction response: response đầu tiên khi chưa ack (áp dụng cửa sổ
+3 giây của Discord), edit response gốc sau `defer()`/ack, và tin nhắn
+kênh bình thường với prefix context. `ctx.edit_response(content).await`
+làm tương tự cho content/embed thường.
+
+`ctx.response()` là builder hợp nhất kiểu discord.py:
+
+```rust
+ctx.response()
+    .content("Pick a topic:")
+    .embed(Embed::new().title("Help"))
+    .view(HelpPanel)
+    .ephemeral(true)
+    .send()
+    .await?;
+```
+
+Setter: `content`, `embed` (lặp được, tối đa 10), `view`,
+`components_v2(layout)`, `ephemeral(bool)`, `file(path)` (lặp được,
+kiểm tra kích thước). Định tuyến khớp các phương thức hiện có:
+response đầu tiên, followup sau ack (Components V2 edit response gốc),
+tin nhắn kênh với prefix và ephemeral fallback thành công khai.
+Components V2 không kết hợp được với content, embed, view hay file của
+builder — `send()` trả lỗi thay vì bỏ field lặng lẽ; đính file vào
+layout bằng `ComponentsV2::attachment`. View được box nên không trả
+`ViewHandle`; cần handle thì dùng `ctx.send_view(...)`.
+
+### Framework messages, mặc định tiếng Anh
+
+Chuỗi do framework sở hữu (help mặc định, trả lời lỗi mặc định, gợi ý
+lệnh không tồn tại, danh sách group) mặc định tiếng Anh và cấu hình
+tại một chỗ:
+
+```rust
+let bot = Bot::new("!").messages(FrameworkMessages::vietnamese());
+```
+
+Field của `FrameworkMessages` là template với marker `{placeholder}`;
+ghi đè từng field bằng struct-update syntax. Log sync và lifecycle là
+tiếng Anh. Lệnh prefix không tồn tại giờ gợi ý tên gần nhất còn hiện
+khi khoảng cách edit nhỏ ("Did you mean `!ping`?"); lệnh hidden không
+bao giờ được gợi ý, và không gửi gì khi không có tên nào gần.
+
+### `default_member_permissions`
+
+```rust
+#[slash(description = "Edit prefix", default_member_permissions = "MANAGE_GUILD")]
+async fn edit(ctx: Context) -> Result<()> { /* ... */ }
+```
+
+Cũng dùng được trên `#[hybrid]` và method slash/hybrid trong cog; nhận
+một tên hoặc danh sách nối bằng `|`. Tên không hợp lệ là lỗi biên dịch
+kèm danh sách tên đúng. Đây chỉ là hiển thị trong picker — vẫn giữ
+kiểm tra quyền lúc chạy trong handler.
+
+### Mock context cho test (feature `testing`)
+
+```toml
+[dev-dependencies]
+discord = { git = "https://github.com/Songjag/DiscordRust", features = ["testing"] }
+```
+
+```rust
+use discord::testing::MockContext;
+
+let mock = MockContext::builder().author_id(42).args("2 3").build();
+handler(mock.context()).await?;
+assert_eq!(mock.last_content().as_deref(), Some("sum: 5"));
+```
+
+`send`/`reply`/`respond`/`send_ephemeral`/`send_components_v2`/
+`respond_components_v2`/`edit_response` được ghi vào `mock.sent()`
+thay vì gọi Discord. Feature mặc định tắt nên bản production không
+tốn gì.
+
+### Graceful shutdown
+
+Ctrl-C (và SIGTERM trên Unix) dừng nhận lệnh mới, báo background task,
+đóng shard và waiter, detach task, rồi chạy hook `on_unload` của mọi
+cog trước khi `run()` trả `Ok(())`. Tín hiệu thứ hai buộc thoát ngay
+(mã 130).

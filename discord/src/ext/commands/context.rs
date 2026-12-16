@@ -27,6 +27,46 @@ fn api_err(e: serenity::Error) -> Error {
     Error::Api(Arc::new(ApiError(e)))
 }
 
+/// What kind of outbound call a test context recorded.
+#[cfg_attr(not(feature = "testing"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecordedKind {
+    Send,
+    Reply,
+    Ephemeral,
+    ComponentsV2,
+    EditResponse,
+}
+
+/// One outbound call recorded by a test context (see `discord::testing`).
+#[cfg_attr(not(feature = "testing"), allow(dead_code))]
+#[derive(Clone, Debug)]
+pub(crate) struct RecordedMessage {
+    pub(crate) kind: RecordedKind,
+    pub(crate) content: Option<String>,
+    pub(crate) embed: Option<Embed>,
+    pub(crate) ephemeral: bool,
+}
+
+/// Recording sink behind `discord::testing::MockContext`. Present only on
+/// contexts built for tests; production contexts never carry one.
+pub(crate) struct TestSink {
+    pub(crate) author: User,
+    pub(crate) guild_id: Option<GuildId>,
+    pub(crate) channel_id: ChannelId,
+    pub(crate) interaction: bool,
+    pub(crate) recorded: std::sync::Mutex<Vec<RecordedMessage>>,
+}
+
+impl TestSink {
+    pub(crate) fn record(&self, message: RecordedMessage) {
+        self.recorded
+            .lock()
+            .expect("test sink mutex poisoned")
+            .push(message);
+    }
+}
+
 /// The single context type passed to every command, interaction, and event.
 ///
 /// Mirrors `discord.py`'s unified `Context` / `Interaction` — the framework
@@ -56,6 +96,7 @@ pub struct Context {
     /// Whether the interaction already got its initial response (or a defer).
     /// Later sends become followups.
     pub(crate) responded: Arc<AtomicBool>,
+    pub(crate) test_sink: Option<Arc<TestSink>>,
 }
 
 // ── Send content trait ───────────────────────────────────────────────────────
@@ -204,6 +245,7 @@ impl Context {
             response_lock: Arc::new(tokio::sync::Mutex::new(ReplyState::default())),
             view_control: None,
             responded: Arc::new(AtomicBool::new(false)),
+            test_sink: None,
         }
     }
 
@@ -224,6 +266,7 @@ impl Context {
             response_lock: Arc::new(tokio::sync::Mutex::new(ReplyState::default())),
             view_control: None,
             responded: Arc::new(AtomicBool::new(false)),
+            test_sink: None,
         }
     }
 
@@ -245,6 +288,7 @@ impl Context {
             response_lock: Arc::new(tokio::sync::Mutex::new(ReplyState::default())),
             view_control: Some(control),
             responded: Arc::new(AtomicBool::new(false)),
+            test_sink: None,
         }
     }
 
@@ -265,6 +309,32 @@ impl Context {
             response_lock: Arc::new(tokio::sync::Mutex::new(ReplyState::default())),
             view_control: None,
             responded: Arc::new(AtomicBool::new(false)),
+            test_sink: None,
+        }
+    }
+
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+    pub(crate) fn new_test(
+        sink: Arc<TestSink>,
+        args: String,
+        invoked_with: String,
+        state: Arc<BotState>,
+        http: Arc<serenity::http::Http>,
+        cache: Arc<serenity::cache::Cache>,
+    ) -> Self {
+        Self {
+            state,
+            http,
+            cache,
+            shard: None,
+            message: None,
+            args,
+            invoked_with,
+            interaction: None,
+            response_lock: Arc::new(tokio::sync::Mutex::new(ReplyState::default())),
+            view_control: None,
+            responded: Arc::new(AtomicBool::new(false)),
+            test_sink: Some(sink),
         }
     }
 
@@ -356,7 +426,9 @@ impl Context {
 
     /// The user who invoked the command / interaction.
     pub fn author(&self) -> &User {
-        if let Some(msg) = &self.message {
+        if let Some(sink) = &self.test_sink {
+            &sink.author
+        } else if let Some(msg) = &self.message {
             &msg.author
         } else if let Some(inter) = &self.interaction {
             inter.user()
@@ -372,7 +444,9 @@ impl Context {
 
     /// The guild this was invoked in, if any.
     pub fn guild_id(&self) -> Option<GuildId> {
-        if let Some(msg) = &self.message {
+        if let Some(sink) = &self.test_sink {
+            sink.guild_id
+        } else if let Some(msg) = &self.message {
             msg.guild_id
         } else if let Some(inter) = &self.interaction {
             inter.guild_id()
@@ -383,7 +457,9 @@ impl Context {
 
     /// The channel the command was invoked in.
     pub fn channel_id(&self) -> ChannelId {
-        if let Some(msg) = &self.message {
+        if let Some(sink) = &self.test_sink {
+            sink.channel_id
+        } else if let Some(msg) = &self.message {
             msg.channel_id
         } else if let Some(inter) = &self.interaction {
             inter.channel_id()
@@ -394,7 +470,7 @@ impl Context {
 
     /// True if this context originated from a slash / button / select / modal.
     pub fn is_interaction(&self) -> bool {
-        self.interaction.is_some()
+        self.interaction.is_some() || self.test_sink.as_ref().is_some_and(|sink| sink.interaction)
     }
 
     /// True if this context is in a guild (not DM).
@@ -460,7 +536,7 @@ impl Context {
         &self,
         inter: &ContextInteraction,
         content: Option<String>,
-        embed: Option<CreateEmbed>,
+        embeds: Vec<CreateEmbed>,
         options: ReplyOptions,
     ) -> Result<Message> {
         let ReplyOptions {
@@ -489,8 +565,8 @@ impl Context {
             if let Some(c) = content {
                 f = f.content(c);
             }
-            if let Some(e) = embed {
-                f = f.embed(e);
+            if !embeds.is_empty() {
+                f = f.embeds(embeds.clone());
             }
             if let Some(components) = components {
                 f = f.components(components);
@@ -509,8 +585,8 @@ impl Context {
             if let Some(c) = content {
                 m = m.content(c);
             }
-            if let Some(e) = embed {
-                m = m.embed(e);
+            if !embeds.is_empty() {
+                m = m.embeds(embeds);
             }
             if let Some(components) = components {
                 m = m.components(components);
@@ -526,17 +602,55 @@ impl Context {
         }
     }
 
+    /// Record an outbound call on a test context and fabricate its message.
+    pub(crate) fn record_test_message(
+        &self,
+        kind: RecordedKind,
+        content: Option<String>,
+        embed: Option<Embed>,
+        ephemeral: bool,
+    ) -> Option<Message> {
+        let sink = self.test_sink.as_ref()?;
+        let mut message = Message::default();
+        message.channel_id = sink.channel_id;
+        message.guild_id = sink.guild_id;
+        message.author = sink.author.clone();
+        message.content = content.clone().unwrap_or_default();
+        sink.record(RecordedMessage {
+            kind,
+            content,
+            embed,
+            ephemeral,
+        });
+        self.responded.store(true, Ordering::SeqCst);
+        Some(message)
+    }
+
     /// Send a message to the channel. Accepts `&str`, `String`, `Embed`.
     ///
     /// Returns the created message (prefix) or the interaction response (slash).
     pub async fn send(&self, content: impl IntoSend) -> Result<Message> {
+        if self.test_sink.is_some() {
+            let (text, embed) = match content.into_send_value() {
+                SendValue::Text(t) => (Some(t), None),
+                SendValue::Embed(e) => (None, Some(e)),
+            };
+            return Ok(self
+                .record_test_message(RecordedKind::Send, text, embed, false)
+                .expect("test sink checked above"));
+        }
         let (text, embed) = match content.into_send_value() {
             SendValue::Text(t) => (Some(t), None),
             SendValue::Embed(e) => (None, Some(e.to_serenity())),
         };
         if let Some(inter) = &self.interaction {
             return self
-                .interaction_reply(inter, text, embed, ReplyOptions::default())
+                .interaction_reply(
+                    inter,
+                    text,
+                    embed.into_iter().collect(),
+                    ReplyOptions::default(),
+                )
                 .await;
         }
         let Some(msg) = &self.message else {
@@ -610,7 +724,7 @@ impl Context {
                 .interaction_reply(
                     inter,
                     content,
-                    None,
+                    Vec::new(),
                     ReplyOptions {
                         files,
                         ..Default::default()
@@ -669,7 +783,7 @@ impl Context {
                 .interaction_reply(
                     inter,
                     None,
-                    None,
+                    Vec::new(),
                     ReplyOptions {
                         poll: Some(poll),
                         ..Default::default()
@@ -769,11 +883,16 @@ impl Context {
     /// Send an ephemeral message (only visible to the invoker).
     /// Through a prefix command this falls back to a normal `send`.
     pub async fn send_ephemeral(&self, content: impl Into<String>) -> Result<Message> {
+        if self.test_sink.is_some() {
+            return Ok(self
+                .record_test_message(RecordedKind::Ephemeral, Some(content.into()), None, true)
+                .expect("test sink checked above"));
+        }
         if let Some(inter) = &self.interaction {
             self.interaction_reply(
                 inter,
                 Some(content.into()),
-                None,
+                Vec::new(),
                 ReplyOptions {
                     ephemeral: true,
                     ..Default::default()
@@ -787,6 +906,11 @@ impl Context {
 
     /// Reply to the invoking message (prefix) / interaction response (slash).
     pub async fn reply(&self, content: impl Into<String>) -> Result<Message> {
+        if self.test_sink.is_some() {
+            return Ok(self
+                .record_test_message(RecordedKind::Reply, Some(content.into()), None, false)
+                .expect("test sink checked above"));
+        }
         if let Some(msg) = &self.message {
             use serenity::builder::{CreateAllowedMentions, CreateMessage};
             msg.channel_id
@@ -807,6 +931,150 @@ impl Context {
     /// Respond in a view handler (ephemeral to the person who interacted).
     pub async fn respond(&self, content: impl Into<String>) -> Result<()> {
         self.send_ephemeral(content).await.map(|_| ())
+    }
+
+    /// Start building a unified response, discord.py style:
+    /// `ctx.response().content("hi").embed(e).view(v).send().await`.
+    ///
+    /// See [`ResponseBuilder`] for routing and the Components V2
+    /// exclusivity rule. Existing `send`/`respond`/`send_view`/
+    /// `send_components_v2`/`respond_components_v2` are unchanged.
+    pub fn response(&self) -> ResponseBuilder {
+        ResponseBuilder {
+            ctx: self.clone(),
+            content: None,
+            embeds: Vec::new(),
+            view: None,
+            components_v2: None,
+            ephemeral: false,
+            files: Vec::new(),
+        }
+    }
+
+    /// Answer with a Components V2 layout as the interaction response itself.
+    ///
+    /// Three paths, chosen by context state:
+    ///
+    /// - Interaction not yet acknowledged: the layout is sent as the
+    ///   initial interaction response. Discord requires this within
+    ///   3 seconds of the interaction arriving.
+    /// - Interaction already acknowledged or deferred (for example after
+    ///   [`Context::defer`] or [`Context::respond`]): the original
+    ///   response is edited into the layout, clearing legacy
+    ///   content/embeds.
+    /// - Prefix context: falls back to [`Context::send_components_v2`],
+    ///   posting the layout as a normal channel message.
+    ///
+    /// Unlike the ephemeral-ack plus channel-message workaround, the user
+    /// sees exactly one message. Note the layout is public; Components V2
+    /// responses cannot be made ephemeral after a public acknowledgement.
+    pub async fn respond_components_v2(&self, layout: crate::ui::ComponentsV2) -> Result<()> {
+        self.respond_components_v2_inner(layout, false).await
+    }
+
+    pub(crate) async fn respond_components_v2_inner(
+        &self,
+        layout: crate::ui::ComponentsV2,
+        ephemeral: bool,
+    ) -> Result<()> {
+        use crate::ui::components_v2::{interaction_edit_payload, interaction_response_payload};
+        if self.test_sink.is_some() {
+            layout.into_parts()?;
+            self.record_test_message(RecordedKind::ComponentsV2, None, None, false);
+            return Ok(());
+        }
+        let Some(interaction) = &self.interaction else {
+            self.send_components_v2(layout).await?;
+            return Ok(());
+        };
+        let (payload, files) = layout.into_parts()?;
+        let mut state = self.response_lock.lock().await;
+        if self.responded.load(Ordering::SeqCst) {
+            if ephemeral {
+                return Err(Error::other(
+                    "ephemeral Components V2 must be the initial interaction response",
+                ));
+            }
+            self.http
+                .edit_original_interaction_response(
+                    interaction.token(),
+                    &interaction_edit_payload(payload),
+                    files,
+                )
+                .await
+                .map_err(api_err)?;
+            state.deferred_pending = false;
+        } else {
+            self.http
+                .create_interaction_response(
+                    interaction.id(),
+                    interaction.token(),
+                    &interaction_response_payload(payload, ephemeral),
+                    files,
+                )
+                .await
+                .map_err(api_err)?;
+            self.responded.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    /// Edit the original interaction response with new content or an embed.
+    ///
+    /// If the interaction has not been acknowledged yet, this sends the
+    /// content as the initial response instead (within Discord's
+    /// 3-second acknowledgement window). After [`Context::defer`] it
+    /// completes the deferred response. Prefix contexts have no
+    /// interaction response to edit and return an error; use
+    /// [`Context::send`] there.
+    pub async fn edit_response(&self, content: impl IntoSend) -> Result<Message> {
+        if self.test_sink.is_some() {
+            let (text, embed) = match content.into_send_value() {
+                SendValue::Text(t) => (Some(t), None),
+                SendValue::Embed(e) => (None, Some(e)),
+            };
+            return Ok(self
+                .record_test_message(RecordedKind::EditResponse, text, embed, false)
+                .expect("test sink checked above"));
+        }
+        let Some(interaction) = &self.interaction else {
+            return Err(Error::other(
+                "edit_response requires an interaction context",
+            ));
+        };
+        let (text, embed) = match content.into_send_value() {
+            SendValue::Text(t) => (Some(t), None),
+            SendValue::Embed(e) => (None, Some(e.to_serenity())),
+        };
+        let mut state = self.response_lock.lock().await;
+        if !self.responded.load(Ordering::SeqCst) {
+            let mut message = CreateInteractionResponseMessage::new();
+            if let Some(text) = text {
+                message = message.content(text);
+            }
+            if let Some(embed) = embed {
+                message = message.embed(embed);
+            }
+            interaction
+                .create_response(&self.http, CreateInteractionResponse::Message(message))
+                .await?;
+            self.responded.store(true, Ordering::SeqCst);
+            return interaction.get_response(&self.http).await;
+        }
+        let mut edit = serenity::builder::EditInteractionResponse::new();
+        if let Some(text) = text {
+            edit = edit.content(text);
+        }
+        if let Some(embed) = embed {
+            edit = edit.embed(embed);
+        }
+        let message = self
+            .http
+            .edit_original_interaction_response(interaction.token(), &edit, Vec::new())
+            .await
+            .map_err(api_err)?;
+        state.deferred_pending = false;
+        Ok(message)
     }
 
     /// Send text pages with buttons and normal view timeout/store cleanup.
@@ -830,7 +1098,7 @@ impl Context {
             self.interaction_reply(
                 interaction,
                 Some(text),
-                None,
+                Vec::new(),
                 ReplyOptions {
                     components: Some(components),
                     ..Default::default()
@@ -1505,6 +1773,216 @@ fn private_thread(
         .invitable(invitable))
 }
 
+/// Unified response builder returned by [`Context::response`].
+///
+/// Chainable setters mirror discord.py's `send(content=..., embed=...,
+/// view=...)`: [`content`](Self::content), [`embed`](Self::embed)
+/// (repeatable, up to Discord's 10-embed limit),
+/// [`view`](Self::view), [`components_v2`](Self::components_v2),
+/// [`ephemeral`](Self::ephemeral) and [`file`](Self::file), finished by
+/// [`send`](Self::send).
+///
+/// Routing matches the existing methods: an unacknowledged interaction
+/// gets the initial response (Discord's 3-second window applies), an
+/// acknowledged/deferred interaction gets a followup (or, for Components
+/// V2, an edit of the original response), and a prefix context posts a
+/// channel message where `ephemeral` falls back to public, exactly like
+/// [`Context::send_ephemeral`].
+///
+/// Components V2 is mutually exclusive with content, embeds, views and
+/// builder files on Discord: combining them makes [`send`](Self::send)
+/// return an error instead of silently dropping fields. Attach files to
+/// the layout itself with `ComponentsV2::attachment`.
+///
+/// The view is boxed (`Box<dyn InteractiveView>`) so the builder stays
+/// non-generic; no `ViewHandle` is returned. Use
+/// [`Context::send_view`] when you need the handle.
+pub struct ResponseBuilder {
+    ctx: Context,
+    content: Option<String>,
+    embeds: Vec<Embed>,
+    view: Option<Box<dyn InteractiveView>>,
+    components_v2: Option<crate::ui::ComponentsV2>,
+    ephemeral: bool,
+    files: Vec<std::path::PathBuf>,
+}
+
+impl ResponseBuilder {
+    /// Set the plain-text content.
+    pub fn content(mut self, content: impl Into<String>) -> Self {
+        self.content = Some(content.into());
+        self
+    }
+
+    /// Append an embed. Repeatable; Discord accepts at most 10 per message.
+    pub fn embed(mut self, embed: Embed) -> Self {
+        self.embeds.push(embed);
+        self
+    }
+
+    /// Attach an interactive view; its components ride on the message and
+    /// handlers are registered with the usual timeout cleanup.
+    pub fn view(mut self, view: impl InteractiveView) -> Self {
+        self.view = Some(Box::new(view));
+        self
+    }
+
+    /// Send a Components V2 layout instead of content/embeds/view.
+    pub fn components_v2(mut self, layout: crate::ui::ComponentsV2) -> Self {
+        self.components_v2 = Some(layout);
+        self
+    }
+
+    /// Only the invoker sees the response (interactions only; prefix
+    /// contexts fall back to a public message). With Components V2 this
+    /// must be the initial interaction response.
+    pub fn ephemeral(mut self, ephemeral: bool) -> Self {
+        self.ephemeral = ephemeral;
+        self
+    }
+
+    /// Attach a local file by path, size-checked like
+    /// [`Context::send_with_files`]. Repeatable.
+    pub fn file(mut self, path: impl AsRef<std::path::Path>) -> Self {
+        self.files.push(path.as_ref().to_path_buf());
+        self
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.components_v2.is_some()
+            && (self.content.is_some()
+                || !self.embeds.is_empty()
+                || self.view.is_some()
+                || !self.files.is_empty())
+        {
+            return Err(Error::other(
+                "Components V2 cannot be combined with content, embeds, view or builder files;                  put text in the layout and attach files via ComponentsV2::attachment",
+            ));
+        }
+        if self.embeds.len() > 10 {
+            return Err(Error::other("a message carries at most 10 embeds"));
+        }
+        if self.components_v2.is_none()
+            && self.content.is_none()
+            && self.embeds.is_empty()
+            && self.view.is_none()
+            && self.files.is_empty()
+        {
+            return Err(Error::other(
+                "response builder is empty: set content, embed, view, components_v2 or file",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Send the built response and return the created message (for
+    /// Components V2 on a prefix context, a message carrying the receipt
+    /// ID/channel; inspect layouts via `send_components_v2` when the raw
+    /// JSON matters).
+    pub async fn send(self) -> Result<Message> {
+        self.validate()?;
+        let ctx = self.ctx.clone();
+        if let Some(layout) = self.components_v2 {
+            if ctx.test_sink.is_some() {
+                layout.into_parts()?;
+                return Ok(ctx
+                    .record_test_message(RecordedKind::ComponentsV2, None, None, self.ephemeral)
+                    .expect("test sink checked above"));
+            }
+            if let Some(interaction) = &ctx.interaction {
+                ctx.respond_components_v2_inner(layout, self.ephemeral)
+                    .await?;
+                return interaction.get_response(&ctx.http).await;
+            }
+            let receipt = ctx.send_components_v2(layout).await?;
+            let mut message = Message::default();
+            message.id = receipt.id;
+            message.channel_id = receipt.channel_id;
+            return Ok(message);
+        }
+
+        let components = self.view.as_ref().map(|view| view.components());
+        if ctx.test_sink.is_some() {
+            let kind = if self.ephemeral {
+                RecordedKind::Ephemeral
+            } else {
+                RecordedKind::Send
+            };
+            let message = ctx
+                .record_test_message(
+                    kind,
+                    self.content.clone(),
+                    self.embeds.first().cloned(),
+                    self.ephemeral,
+                )
+                .expect("test sink checked above");
+            if let Some(view) = self.view {
+                ctx.state
+                    .ui
+                    .register_boxed(message.clone(), view, ctx.clone())
+                    .await;
+            }
+            return Ok(message);
+        }
+
+        let mut files = Vec::new();
+        let limit = ctx.attachment_size_limit();
+        for path in &self.files {
+            files.push(
+                super::uploads::read_attachment(path, limit)
+                    .await
+                    .map_err(|error| {
+                        Error::other(format!(
+                            "cannot read attachment {}: {error}",
+                            path.display()
+                        ))
+                    })?,
+            );
+        }
+        let embeds: Vec<CreateEmbed> = self
+            .embeds
+            .iter()
+            .map(|embed| embed.to_serenity())
+            .collect();
+        let message = if let Some(interaction) = &ctx.interaction {
+            ctx.interaction_reply(
+                interaction,
+                self.content.clone(),
+                embeds,
+                ReplyOptions {
+                    ephemeral: self.ephemeral,
+                    components,
+                    files,
+                    poll: None,
+                },
+            )
+            .await?
+        } else {
+            let mut builder = serenity::builder::CreateMessage::new().add_files(files);
+            if let Some(content) = &self.content {
+                builder = builder.content(content.clone());
+            }
+            if !embeds.is_empty() {
+                builder = builder.embeds(embeds);
+            }
+            if let Some(components) = components {
+                builder = builder.components(components);
+            }
+            ctx.channel_id()
+                .send_message(&ctx.http, builder)
+                .await
+                .map_err(api_err)?
+        };
+        if let Some(view) = self.view {
+            ctx.state
+                .ui
+                .register_boxed(message.clone(), view, ctx.clone())
+                .await;
+        }
+        Ok(message)
+    }
+}
+
 #[cfg(test)]
 mod moderation_tests {
     use super::*;
@@ -1560,6 +2038,58 @@ mod moderation_tests {
             .lock()
             .await
             .edit_deferred_poll(true, true));
+    }
+
+    fn offline_context() -> Context {
+        let http = Arc::new(serenity::http::Http::new("unused-in-offline-tests"));
+        let cache = Arc::new(serenity::cache::Cache::default());
+        let state = Arc::new(BotState::new(
+            crate::http::Http::new(http.clone()),
+            crate::cache::Cache::new(cache.clone()),
+            vec![],
+        ));
+        Context::new_prefix(
+            Message::default(),
+            String::new(),
+            "test".into(),
+            state,
+            http,
+            cache,
+        )
+    }
+
+    #[test]
+    fn response_builder_validation() {
+        use crate::ui::components_v2::{ComponentsV2, TextDisplay};
+        let ctx = offline_context();
+        assert!(ctx.response().validate().is_err());
+        assert!(ctx.response().content("hi").validate().is_ok());
+        assert!(ctx
+            .response()
+            .embed(Embed::new().title("t"))
+            .embed(Embed::new().title("u"))
+            .validate()
+            .is_ok());
+        let layout = || ComponentsV2::new().component(TextDisplay::new("x"));
+        assert!(ctx.response().components_v2(layout()).validate().is_ok());
+        let conflict = ctx.response().content("hi").components_v2(layout());
+        assert!(conflict
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("Components V2 cannot be combined"));
+        let conflict = ctx
+            .response()
+            .embed(Embed::new().title("t"))
+            .components_v2(layout());
+        assert!(conflict.validate().is_err());
+        let conflict = ctx.response().file("x.txt").components_v2(layout());
+        assert!(conflict.validate().is_err());
+        let mut builder = ctx.response();
+        for _ in 0..11 {
+            builder = builder.embed(Embed::new().title("t"));
+        }
+        assert!(builder.validate().is_err());
     }
 
     #[test]

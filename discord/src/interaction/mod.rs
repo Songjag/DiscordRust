@@ -41,6 +41,23 @@ macro_rules! interaction_call {
 }
 
 impl ContextInteraction {
+    pub(crate) fn id(&self) -> serenity::model::id::InteractionId {
+        match self {
+            Self::Command(i) => i.id,
+            Self::Component(i) => i.id,
+            Self::Modal(i) => i.id,
+        }
+    }
+
+    /// Interaction token for raw response transport. Never log this value.
+    pub(crate) fn token(&self) -> &str {
+        match self {
+            Self::Command(i) => &i.token,
+            Self::Component(i) => &i.token,
+            Self::Modal(i) => &i.token,
+        }
+    }
+
     pub(crate) fn attachment_size_limit(&self) -> u32 {
         match self {
             Self::Command(i) => i.attachment_size_limit,

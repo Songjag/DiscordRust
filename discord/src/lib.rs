@@ -71,6 +71,8 @@ pub mod http;
 pub mod interaction;
 pub mod model;
 pub mod prelude;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod ui;
 pub mod utils;
 pub mod voice;

@@ -335,6 +335,22 @@ async fn setgame(ctx: Context) -> Result<()> {
     ctx.respond("Activity updated.").await
 }
 
+/// Components V2 layout as the slash response itself (Section 14), hidden
+/// from members without Manage Guild in the picker (Section 17; runtime
+/// checks are still the author's job).
+#[slash(
+    description = "Components V2 layout demo",
+    default_member_permissions = "MANAGE_GUILD"
+)]
+async fn panel_v2(ctx: Context) -> Result<()> {
+    use discord::ui::components_v2::{ComponentsV2, Container, TextDisplay};
+    let layout =
+        ComponentsV2::new().component(Container::new().accent_color(Color::GREEN).component(
+            TextDisplay::new("# Panel\nSent as the interaction response."),
+        ));
+    ctx.respond_components_v2(layout).await
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut bot = Bot::new("!")
@@ -562,6 +578,18 @@ async fn demo_background_task(_state: Arc<BotState>) -> Result<()> {
     Ok(())
 }
 
+/// Unified response builder demo: content + embed + view in one call.
+#[hybrid(description = "Unified response builder demo")]
+async fn response_demo(ctx: Context) -> Result<()> {
+    ctx.response()
+        .content("Pick a topic:")
+        .embed(Embed::new().title("Help").description("Choose below."))
+        .view(HelpPanel)
+        .send()
+        .await?;
+    Ok(())
+}
+
 async fn setup(bot: &mut Bot) -> Result<()> {
     let task = demo_background_task()?;
     task.change_interval(std::time::Duration::from_secs(90))?;
@@ -589,6 +617,7 @@ async fn setup(bot: &mut Bot) -> Result<()> {
         slow(),
         sendfile(),
         react(),
+        response_demo(),
     ] {
         bot.add_command(command).await?;
     }
@@ -601,6 +630,8 @@ async fn setup(bot: &mut Bot) -> Result<()> {
         hello(),
         choose_fruit(),
         heavy(),
+        panel_v2(),
+        response_demo_slash(),
     ] {
         bot.add_slash(command)?;
     }
@@ -642,7 +673,7 @@ async fn setup(bot: &mut Bot) -> Result<()> {
     // Inspect after setup; metadata snapshots are safe to capture for Ready.
     let commands = bot.commands().await;
     let cogs = bot.cogs();
-    assert!(bot.get_prefix_command("lookup-user").await.is_some());
+    assert!(bot.get_prefix_command("lookup lookup-user").await.is_some());
     assert!(bot.get_slash_command("lookup ping").is_some());
     assert!(bot.get_cog("Lookup").is_some());
     bot.add_listener(ReadyInspection { commands, cogs });
@@ -1261,6 +1292,7 @@ async fn leave(ctx: Context) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use discord::ext::commands::Command;
 
     #[hybrid(
         check = checks::guild_only(),
@@ -1394,10 +1426,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grouped_cog_preserves_prefix_and_removes_owned_group() {
+    async fn grouped_cog_groups_prefix_and_removes_owned_group() {
         let mut bot = Bot::new("!");
         bot.add_cog(Lookup).await.unwrap();
-        assert!(bot.get_command("lookup-user").await.is_some());
+        assert!(bot.get_command("lookup-user").await.is_none());
+        let prefix = bot.get_group("lookup").await.unwrap();
+        assert!(prefix.get_command("lookup-user").is_some());
+        assert!(prefix
+            .get_command("lookup-user")
+            .unwrap()
+            .description
+            .is_some());
         assert!(bot.app_commands_mut().get_command("ping").is_none());
         assert!(bot
             .app_commands_mut()
@@ -1407,8 +1446,21 @@ mod tests {
             .is_some());
         assert!(bot.add_cog(Lookup).await.is_err());
         bot.remove_cog("Lookup").await.unwrap();
-        assert!(bot.get_command("lookup-user").await.is_none());
+        assert!(bot.get_group("lookup").await.is_none());
         assert!(bot.app_commands_mut().get_group("lookup").is_none());
+
+        let flat = || Command::builder("lookup", Arc::new(|_| Box::pin(async { Ok(()) }))).build();
+        let mut conflict = Bot::new("!");
+        conflict.add_command(flat()).await.unwrap();
+        assert!(conflict.add_cog(Lookup).await.is_err());
+        assert!(conflict.get_command("lookup").await.is_some());
+        assert!(conflict.get_group("lookup").await.is_none());
+        assert!(conflict.app_commands_mut().get_group("lookup").is_none());
+
+        let mut reverse = Bot::new("!");
+        reverse.add_cog(Lookup).await.unwrap();
+        assert!(reverse.add_command(flat()).await.is_err());
+        assert!(reverse.get_group("lookup").await.is_some());
     }
 
     struct SharedHybridCog;
@@ -1460,7 +1512,12 @@ mod tests {
         assert!(second.check(UserId::new(10), channel, None).await.is_ok());
 
         bot.add_cog(SharedHybridCog).await.unwrap();
-        let cog_prefix = bot.get_command("limited").await.unwrap().cooldown.unwrap();
+        let cog_prefix = bot
+            .get_command("shared limited")
+            .await
+            .unwrap()
+            .cooldown
+            .unwrap();
         let cog_slash = bot
             .app_commands_mut()
             .get_group("shared")
@@ -1607,5 +1664,30 @@ mod tests {
         assert!(hybrid_slash.cog_before_invoke.is_some());
         assert!(hybrid_slash.cog_after_invoke.is_some());
         assert!(hybrid_slash.cog_error.is_some());
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod mock_context_examples {
+    use super::*;
+    use discord::testing::{MockContext, RecordedKind};
+
+    #[tokio::test]
+    async fn grouped_cog_ping_records_ephemeral_reply() {
+        let mock = MockContext::builder().interaction(true).build();
+        Lookup.ping(mock.context()).await.unwrap();
+        let sent = mock.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].kind, RecordedKind::Ephemeral);
+        assert_eq!(sent[0].content.as_deref(), Some("Grouped pong"));
+    }
+
+    #[tokio::test]
+    async fn panel_v2_records_components_v2_response() {
+        let mock = MockContext::builder().interaction(true).build();
+        __panel_v2_slash_inner(mock.context()).await.unwrap();
+        let sent = mock.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].kind, RecordedKind::ComponentsV2);
     }
 }

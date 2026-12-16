@@ -252,6 +252,7 @@ struct CmdAttrs {
     concurrency_wait: bool,
     contexts: Option<Vec<String>>,
     installation_types: Option<Vec<String>>,
+    default_member_permissions: Option<Vec<String>>,
 }
 
 /// Locale codes Discord accepts for command/option localizations.
@@ -363,6 +364,101 @@ fn max_concurrency_call(
     quote!(.max_concurrency(::discord::ext::commands::MaxConcurrency::new(#number).per(::discord::ext::commands::ConcurrencyScope::#per).wait(#wait) #key))
 }
 
+/// Permission names accepted by `default_member_permissions = "..."`,
+/// mirroring `serenity::model::Permissions` flags (deprecated aliases
+/// excluded).
+const PERMISSION_NAMES: &[&str] = &[
+    "CREATE_INSTANT_INVITE",
+    "KICK_MEMBERS",
+    "BAN_MEMBERS",
+    "ADMINISTRATOR",
+    "MANAGE_CHANNELS",
+    "MANAGE_GUILD",
+    "ADD_REACTIONS",
+    "VIEW_AUDIT_LOG",
+    "PRIORITY_SPEAKER",
+    "STREAM",
+    "VIEW_CHANNEL",
+    "SEND_MESSAGES",
+    "SEND_TTS_MESSAGES",
+    "MANAGE_MESSAGES",
+    "EMBED_LINKS",
+    "ATTACH_FILES",
+    "READ_MESSAGE_HISTORY",
+    "MENTION_EVERYONE",
+    "USE_EXTERNAL_EMOJIS",
+    "VIEW_GUILD_INSIGHTS",
+    "CONNECT",
+    "SPEAK",
+    "MUTE_MEMBERS",
+    "DEAFEN_MEMBERS",
+    "MOVE_MEMBERS",
+    "USE_VAD",
+    "CHANGE_NICKNAME",
+    "MANAGE_NICKNAMES",
+    "MANAGE_ROLES",
+    "MANAGE_WEBHOOKS",
+    "MANAGE_GUILD_EXPRESSIONS",
+    "USE_APPLICATION_COMMANDS",
+    "REQUEST_TO_SPEAK",
+    "MANAGE_EVENTS",
+    "MANAGE_THREADS",
+    "CREATE_PUBLIC_THREADS",
+    "CREATE_PRIVATE_THREADS",
+    "USE_EXTERNAL_STICKERS",
+    "SEND_MESSAGES_IN_THREADS",
+    "USE_EMBEDDED_ACTIVITIES",
+    "MODERATE_MEMBERS",
+    "VIEW_CREATOR_MONETIZATION_ANALYTICS",
+    "USE_SOUNDBOARD",
+    "CREATE_GUILD_EXPRESSIONS",
+    "CREATE_EVENTS",
+    "USE_EXTERNAL_SOUNDS",
+    "SEND_VOICE_MESSAGES",
+    "SET_VOICE_CHANNEL_STATUS",
+    "SEND_POLLS",
+    "USE_EXTERNAL_APPS",
+];
+
+/// Parse `default_member_permissions = "MANAGE_GUILD | MANAGE_ROLES"`.
+/// Strict: unknown or empty names are a compile error listing valid names.
+fn parse_default_member_permissions(text: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in text.split('|') {
+        let name = part.trim();
+        if name.is_empty() {
+            return Err("default_member_permissions must not contain empty entries".to_owned());
+        }
+        if !PERMISSION_NAMES.contains(&name) {
+            return Err(format!(
+                "unknown permission \"{name}\" in default_member_permissions; valid names: {}",
+                PERMISSION_NAMES.join(", ")
+            ));
+        }
+        if !out.iter().any(|known| known == name) {
+            out.push(name.to_owned());
+        }
+    }
+    if out.is_empty() {
+        return Err("default_member_permissions must name at least one permission".to_owned());
+    }
+    Ok(out)
+}
+
+/// Build the `.default_member_permissions(...)` builder call, or empty
+/// tokens when the attribute is absent. Picker visibility only; runtime
+/// permission checks remain the command author's job.
+fn default_member_permissions_call(names: &Option<Vec<String>>) -> proc_macro2::TokenStream {
+    let Some(names) = names else {
+        return quote!();
+    };
+    let flags = names.iter().map(|name| {
+        let ident = syn::Ident::new(name, proc_macro2::Span::call_site());
+        quote!(::discord::model::Permissions::#ident)
+    });
+    quote!(.default_member_permissions(#(#flags)|*))
+}
+
 fn availability_call(
     contexts: &Option<Vec<String>>,
     installation_types: &Option<Vec<String>>,
@@ -459,6 +555,22 @@ fn parse_cmd_attrs(attr: &proc_macro2::TokenStream) -> CmdAttrs {
                                     Some("command contexts must not be empty".into())
                             }
                             Err(message) => out.localization_error = Some(message),
+                        }
+                    }
+                    Some("default_member_permissions") => {
+                        if let Expr::Lit(ExprLit {
+                            lit: Lit::Str(s), ..
+                        }) = &nv.value
+                        {
+                            match parse_default_member_permissions(&s.value()) {
+                                Ok(names) => out.default_member_permissions = Some(names),
+                                Err(message) => out.localization_error = Some(message),
+                            }
+                        } else {
+                            out.localization_error = Some(
+                                "default_member_permissions expects a string like \"MANAGE_GUILD\""
+                                    .to_owned(),
+                            );
                         }
                     }
                     Some("name_localizations") => {
@@ -1263,6 +1375,10 @@ fn strip_param_attrs(func: &mut ItemFn) {
 
 /// Define a slash-command constructor with typed options and optional `#[param]` metadata.
 /// Register the result with `Bot::add_slash` or a slash-command group.
+///
+/// `default_member_permissions = "MANAGE_GUILD"` (or a `|`-joined list)
+/// sets Discord's picker visibility for the command; it is not a runtime
+/// permission check. Unknown permission names are a compile error.
 #[proc_macro_attribute]
 pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = proc_macro2::TokenStream::from(attr);
@@ -1289,6 +1405,8 @@ pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     let app_checks = build_app_checks(&attrs.check, &attrs.app_check);
     let availability_call = availability_call(&attrs.contexts, &attrs.installation_types);
+    let default_member_permissions_call =
+        default_member_permissions_call(&attrs.default_member_permissions);
     let localizations_call = {
         let name_pairs = attrs
             .name_localizations
@@ -1374,6 +1492,7 @@ pub fn slash(attr: TokenStream, item: TokenStream) -> TokenStream {
             #error_handler
             #localizations_call
             #availability_call
+            #default_member_permissions_call
             #max_concurrency_call
             .build()
         }
@@ -1471,6 +1590,8 @@ pub fn context_menu(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Define prefix and slash constructors from one handler (`name()` and `name_slash()`).
 /// Register both through the bot to share their cooldown and concurrency limits.
+/// `default_member_permissions = "MANAGE_GUILD"` controls slash picker
+/// visibility only; it does not replace runtime permission checks.
 #[proc_macro_attribute]
 pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr2 = proc_macro2::TokenStream::from(attr);
@@ -1513,6 +1634,8 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     let app_checks = build_app_checks(&attrs.check, &attrs.app_check);
     let availability_call = availability_call(&attrs.contexts, &attrs.installation_types);
+    let default_member_permissions_call =
+        default_member_permissions_call(&attrs.default_member_permissions);
     let localizations_call = {
         let name_pairs = attrs
             .name_localizations
@@ -1612,6 +1735,7 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
             #error_handler
             #localizations_call
             #availability_call
+            #default_member_permissions_call
             #max_concurrency_call
             .build()
         }
@@ -1624,7 +1748,7 @@ pub fn hybrid(attr: TokenStream, item: TokenStream) -> TokenStream {
 // On impl: generates Cog trait implementation (merges old #[cog_impl]).
 
 /// Turn an impl block into a cog bundling commands, listeners, state, and lifecycle hooks.
-/// Use `group = "name"` to collect its slash commands in a group, then call `Bot::add_cog`.
+/// Use `group = "name"` to collect its prefix, hybrid and slash commands in matching groups, then call `Bot::add_cog`.
 #[proc_macro_attribute]
 pub fn cog(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut group = None;
@@ -2699,6 +2823,28 @@ fn cog_impl_logic(input: ItemImpl, group: Option<&str>) -> proc_macro2::TokenStr
             }
         }
     });
+    let create_prefix_group = group.map(|name| {
+        quote! {
+            let mut __prefix_group = ::discord::ext::commands::CommandGroup::new(#name);
+        }
+    });
+    let finish_prefix_group = group.map(|_| {
+        quote! {
+            if __prefix_group.commands().next().is_some() {
+                bot.add_group(__prefix_group).await?;
+            }
+        }
+    });
+    let add_prefix = if group.is_some() {
+        quote!(__prefix_group.add_command)
+    } else {
+        quote!(bot.add_command)
+    };
+    let prefix_await = if group.is_some() {
+        quote!()
+    } else {
+        quote!(.await?)
+    };
     let add_slash = if group.is_some() {
         quote!(__group.add_command)
     } else {
@@ -2894,9 +3040,9 @@ fn cog_impl_logic(input: ItemImpl, group: Option<&str>) -> proc_macro2::TokenStr
                 registrations.push(quote! {
                     {
                         let __cog = __self_arc.clone();
-                        bot.add_command(::discord::ext::commands::Command::prepared_builder(
+                        #add_prefix(::discord::ext::commands::Command::prepared_builder(
                             #cmd_name, #prepare,
-                        ).description(#description) #(#aliases)* .hidden(#hidden) #checks #error_handler #builder_hooks #max_concurrency_call .build()).await?;
+                        ).description(#description) #(#aliases)* .hidden(#hidden) #checks #error_handler #builder_hooks #max_concurrency_call .build()) #prefix_await;
                     }
                 });
             }
@@ -2922,6 +3068,8 @@ fn cog_impl_logic(input: ItemImpl, group: Option<&str>) -> proc_macro2::TokenStr
                     build_check_cooldown_with_key(&None, &attrs.cooldown, hybrid_key.as_ref());
                 let availability_call =
                     availability_call(&attrs.contexts, &attrs.installation_types);
+                let default_member_permissions_call =
+                    default_member_permissions_call(&attrs.default_member_permissions);
                 let localizations_call = {
                     let name_pairs = attrs
                         .name_localizations
@@ -2945,7 +3093,7 @@ fn cog_impl_logic(input: ItemImpl, group: Option<&str>) -> proc_macro2::TokenStr
                                     __cog.#name(ctx, #(#extra_names),*).await
                                 })
                             }),
-                        ) #(#options)* #guild_only #app_checks #cooldown #error_handler #builder_hooks #localizations_call #availability_call #max_concurrency_call .build())?;
+                        ) #(#options)* #guild_only #app_checks #cooldown #error_handler #builder_hooks #localizations_call #availability_call #default_member_permissions_call #max_concurrency_call .build())?;
                     }
                 });
             }
@@ -3013,7 +3161,7 @@ fn cog_impl_logic(input: ItemImpl, group: Option<&str>) -> proc_macro2::TokenStr
             }
             fn register<'__a>(self: ::std::sync::Arc<Self>, bot: &'__a mut ::discord::ext::commands::Bot) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ::discord::error::Result<()>> + Send + '__a>> {
                 let __self_arc = self;
-                Box::pin(async move { #create_group #(#registrations)* #finish_group Ok(()) })
+                Box::pin(async move { #create_group #create_prefix_group #(#registrations)* #finish_group #finish_prefix_group Ok(()) })
             }
             #(#trait_hooks)*
         }
@@ -4179,5 +4327,30 @@ mod tests {
             assert_eq!(spec.args.len(), arity);
         }
         assert!(event_spec("on_member_update", 2, Span::call_site()).is_err());
+    }
+
+    #[test]
+    fn default_member_permissions_parse_and_validate() {
+        assert_eq!(
+            parse_default_member_permissions("MANAGE_GUILD").unwrap(),
+            ["MANAGE_GUILD"]
+        );
+        assert_eq!(
+            parse_default_member_permissions("MANAGE_GUILD | MANAGE_ROLES | MANAGE_GUILD").unwrap(),
+            ["MANAGE_GUILD", "MANAGE_ROLES"]
+        );
+        let error = parse_default_member_permissions("MANAGE_GULD").unwrap_err();
+        assert!(error.contains("MANAGE_GULD"));
+        assert!(error.contains("MANAGE_GUILD"));
+        assert!(parse_default_member_permissions("").is_err());
+        assert!(parse_default_member_permissions("MANAGE_GUILD |").is_err());
+        let attrs = parse_cmd_attrs(&quote!(default_member_permissions = "ADMINISTRATOR"));
+        assert_eq!(
+            attrs.default_member_permissions.as_deref(),
+            Some(["ADMINISTRATOR".to_owned()].as_slice())
+        );
+        let call = default_member_permissions_call(&attrs.default_member_permissions).to_string();
+        assert!(call.contains("default_member_permissions"));
+        assert!(call.contains("ADMINISTRATOR"));
     }
 }

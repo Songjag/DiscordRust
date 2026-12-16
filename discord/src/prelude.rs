@@ -17,10 +17,11 @@ pub use crate::error::{Error, Result};
 // ── Bot ───────────────────────────────────────────────────────────────────────
 pub use crate::client::{shard_for_guild, BotState, SessionStartLimit, ShardInfo, ShardLatency};
 pub use crate::ext::commands::Bot;
+pub use crate::ext::commands::FrameworkMessages;
 pub use crate::ext::tasks::TaskLoop;
 
 // ── Context ────────────────────────────────────────────────────────────────────
-pub use crate::ext::commands::Context;
+pub use crate::ext::commands::{Context, ResponseBuilder};
 pub use crate::ui::Paginator;
 pub use crate::voice::VoiceCall;
 pub use crate::webhook::{Webhook, WebhookEdit, WebhookInfo};

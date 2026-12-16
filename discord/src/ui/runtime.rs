@@ -106,6 +106,38 @@ pub trait InteractiveView: Send + 'static {
     }
 }
 
+#[async_trait]
+impl InteractiveView for Box<dyn InteractiveView> {
+    fn name(&self) -> &'static str {
+        (**self).name()
+    }
+
+    fn timeout(&self) -> Option<Duration> {
+        (**self).timeout()
+    }
+
+    fn components(&self) -> Vec<CreateActionRow> {
+        (**self).components()
+    }
+
+    async fn on_component(
+        &mut self,
+        ctx: Context,
+        custom_id: &str,
+        values: Vec<String>,
+    ) -> Result<()> {
+        (**self).on_component(ctx, custom_id, values).await
+    }
+
+    async fn on_timeout(&mut self, ctx: Context) -> Result<()> {
+        (**self).on_timeout(ctx).await
+    }
+
+    fn persistent(&self) -> bool {
+        (**self).persistent()
+    }
+}
+
 /// Builds a fresh instance of a persistent view (registered on the
 /// bot with `Bot::add_persistent_view`).
 pub type ViewFactory = Arc<dyn Fn() -> Arc<Mutex<dyn InteractiveView>> + Send + Sync>;
@@ -245,6 +277,29 @@ impl UiRuntime {
     ) -> ViewHandle<V> {
         let timeout = view.timeout();
         let view = Arc::new(Mutex::new(view));
+        let control = self
+            .register_dyn(message, view.clone(), timeout, context)
+            .await;
+        ViewHandle::new(view, control)
+    }
+
+    /// Register a boxed view (unified response builder); no handle is kept.
+    pub(crate) async fn register_boxed(
+        &self,
+        message: Message,
+        view: Box<dyn InteractiveView>,
+        context: Context,
+    ) {
+        self.register(message, view, context).await;
+    }
+
+    async fn register_dyn(
+        &self,
+        message: Message,
+        view: Arc<Mutex<dyn InteractiveView>>,
+        timeout: Option<Duration>,
+        context: Context,
+    ) -> Arc<ViewControl> {
         let control = Arc::new(ViewControl::new());
         let registered = RegisteredView {
             view: view.clone(),
@@ -305,7 +360,7 @@ impl UiRuntime {
             }
             task_control.stop();
         });
-        ViewHandle::new(view, control)
+        control
     }
 
     /// Dispatch a component using the unified Context. Returns false if no

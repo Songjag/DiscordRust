@@ -341,6 +341,14 @@ impl ComponentsV2 {
         ComponentsV2Message::from_response(raw)
     }
 
+    /// Split into the validated JSON payload and the optional upload, for
+    /// interaction-response transport in `Context::respond_components_v2`.
+    pub(crate) fn into_parts(self) -> Result<(Value, Vec<CreateAttachment>)> {
+        let payload = self.to_payload()?;
+        let files = self.attachment.into_iter().collect();
+        Ok((payload, files))
+    }
+
     fn into_request(self, channel_id: ChannelId) -> Result<Request<'static>> {
         let payload = self.to_payload()?;
         let mut request = Request::new(Route::ChannelMessages { channel_id }, LightMethod::Post);
@@ -355,6 +363,24 @@ impl ComponentsV2 {
         };
         Ok(request)
     }
+}
+
+/// Wrap a V2 payload as an initial interaction response (type 4,
+/// CHANNEL_MESSAGE_WITH_SOURCE).
+pub(crate) fn interaction_response_payload(mut payload: Value, ephemeral: bool) -> Value {
+    if ephemeral {
+        // IS_COMPONENTS_V2 (32768) | EPHEMERAL (64).
+        payload["flags"] = json!(32768 | 64);
+    }
+    json!({ "type": 4, "data": payload })
+}
+
+/// Shape a V2 payload for editing the original interaction response:
+/// legacy content/embeds are cleared so Discord accepts the V2 flag.
+pub(crate) fn interaction_edit_payload(mut payload: Value) -> Value {
+    payload["content"] = Value::Null;
+    payload["embeds"] = json!([]);
+    payload
 }
 
 /// A sent message receipt preserving the complete response JSON and V2 layout.
@@ -392,6 +418,20 @@ impl Context {
     /// For a slash/button/modal context, acknowledge the interaction separately
     /// (for example with [`Context::respond`]) before sending the layout.
     pub async fn send_components_v2(&self, layout: ComponentsV2) -> Result<ComponentsV2Message> {
+        if self.test_sink.is_some() {
+            let (payload, _files) = layout.into_parts()?;
+            self.record_test_message(
+                crate::ext::commands::context::RecordedKind::ComponentsV2,
+                None,
+                None,
+                false,
+            );
+            return Ok(ComponentsV2Message {
+                id: MessageId::new(1),
+                channel_id: self.channel_id(),
+                raw: payload,
+            });
+        }
         layout.send(self.http(), self.channel_id()).await
     }
 }
