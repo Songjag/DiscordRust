@@ -273,11 +273,18 @@ mod tests {
             .await
             .unwrap();
         ctx.edit_response("edited").await.unwrap();
+        // view(layout) routes as Components V2, like discord.py LayoutView.
+        ctx.response()
+            .view(ComponentsV2::new().component(TextDisplay::new("via view")))
+            .send()
+            .await
+            .unwrap();
         let sent = mock.sent();
         assert_eq!(sent[0].embed_title.as_deref(), Some("Pong!"));
         assert_eq!(sent[0].embed_description.as_deref(), Some("12 ms"));
         assert_eq!(sent[1].kind, RecordedKind::ComponentsV2);
         assert_eq!(sent[2].kind, RecordedKind::EditResponse);
+        assert_eq!(sent[3].kind, RecordedKind::ComponentsV2);
         mock.clear();
         assert!(mock.sent().is_empty());
     }

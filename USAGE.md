@@ -1630,7 +1630,10 @@ ctx.response()
 
 Setter: `content`, `embed` (lặp được, tối đa 10), `view`,
 `components_v2(layout)`, `ephemeral(bool)`, `file(path)` (lặp được,
-kiểm tra kích thước). Định tuyến khớp các phương thức hiện có:
+kiểm tra kích thước). `view(...)` nhận cả interactive view lẫn layout
+Components V2 (như `LayoutView` của discord.py), nên
+`ctx.response().view(layout).send().await` chạy được; `view` và
+`components_v2` dùng chung một slot, lệnh gọi sau thắng. Định tuyến khớp các phương thức hiện có:
 response đầu tiên, followup sau ack (Components V2 edit response gốc),
 tin nhắn kênh với prefix và ephemeral fallback thành công khai.
 Components V2 không kết hợp được với content, embed, view hay file của

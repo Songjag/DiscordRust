@@ -8,7 +8,8 @@ use tokio::sync::RwLock;
 
 use crate::cache::Cache;
 use crate::http::Http;
-use crate::model::UserId;
+use crate::app_commands::CommandTree;
+use crate::model::{GuildId, UserId};
 
 /// Runtime state shared across the entire bot lifetime.
 ///
@@ -30,6 +31,8 @@ pub struct BotState {
     pub(crate) events: Arc<super::waiters::Waiters<crate::model::GatewayEvent>>,
     pub(crate) voice: Option<Arc<crate::voice::VoiceManager>>,
     pub(crate) gateway: super::telemetry::GatewayTelemetry,
+    /// Command tree snapshot + guild-sync scope for runtime re-sync.
+    pub(crate) command_sync: Option<(Arc<CommandTree>, Option<GuildId>)>,
 }
 
 impl BotState {
@@ -46,6 +49,7 @@ impl BotState {
             events: Arc::default(),
             voice: None,
             gateway: super::telemetry::GatewayTelemetry::default(),
+            command_sync: None,
         }
     }
 

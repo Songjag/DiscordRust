@@ -21,6 +21,9 @@ shutdown). License texts and crates.io publication remain maintainer decisions.
   acknowledgement, prefix fallback) and `Context::edit_response`; plus the
   unified `ctx.response()` builder (content, repeatable embeds, boxed view,
   Components V2, ephemeral, files) with explicit V2 exclusivity errors.
+  `ResponseBuilder::view` accepts a Components V2 layout too
+  (`IntoView`, mirroring discord.py's `LayoutView`); `view` and
+  `components_v2` share one slot, last call wins.
 - Part 16: `FrameworkMessages` with English defaults and a Vietnamese
   preset, configurable via `Bot::messages(...)`; unknown prefix commands
   suggest the closest visible name.

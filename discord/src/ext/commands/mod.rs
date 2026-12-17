@@ -36,7 +36,7 @@ pub use bot::Bot;
 pub use checks::{BoxedCheck, Check};
 pub use cog::Cog;
 pub use command::{AutoResult, Command, CommandBuilder, CommandCallback};
-pub use context::{Context, IntoSend, ResponseBuilder, SendValue};
+pub use context::{Context, IntoSend, IntoView, ResponseBuilder, SendValue, ViewValue};
 #[doc(hidden)]
 pub use converter::{parse_flag_values, PrefixArguments};
 pub use converter::{

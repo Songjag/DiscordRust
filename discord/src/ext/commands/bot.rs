@@ -1401,6 +1401,7 @@ impl Dispatcher {
                 state.voice = self.voice_manager.clone();
                 state.ui = self.ui.clone();
                 state.gateway = self.gateway.clone();
+                state.command_sync = Some((self.tree.clone(), self.guild_sync));
                 Arc::new(state)
             })
             .await

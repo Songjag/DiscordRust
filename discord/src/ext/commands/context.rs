@@ -355,6 +355,24 @@ impl Context {
         self.state.shard_latency(self.shard_id()?).await
     }
 
+    /// Re-sync every application command with Discord right now, without
+    /// restarting the bot: replaces the global scope (or the guild-sync
+    /// guild) plus every guild with explicit registrations, exactly like
+    /// the sync performed on ready. Returns the `(scope, command count)`
+    /// pairs written; a `None` scope is the global scope.
+    ///
+    /// This overwrites whatever Discord currently has, so stale commands
+    /// disappear. Guard it behind your own owner/password check — anyone
+    /// who can call it can rewrite the bot's command list.
+    pub async fn sync_commands(&self) -> Result<Vec<(Option<GuildId>, usize)>> {
+        let (tree, guild_sync) = self
+            .state
+            .command_sync
+            .as_ref()
+            .ok_or_else(|| Error::other("command sync is unavailable before the bot runs"))?;
+        tree.sync_all(&self.state.http, *guild_sync).await
+    }
+
     fn presence_shard(&self) -> Result<&ShardMessenger> {
         self.shard
             .as_ref()
@@ -945,7 +963,6 @@ impl Context {
             content: None,
             embeds: Vec::new(),
             view: None,
-            components_v2: None,
             ephemeral: false,
             files: Vec::new(),
         }
@@ -1797,14 +1814,52 @@ fn private_thread(
 /// The view is boxed (`Box<dyn InteractiveView>`) so the builder stays
 /// non-generic; no `ViewHandle` is returned. Use
 /// [`Context::send_view`] when you need the handle.
+///
+/// Like discord.py, where a Components V2 `LayoutView` is a view,
+/// [`view`](Self::view) accepts either an interactive view or a
+/// Components V2 layout; the builder routes each down its own payload
+/// path. `view` and [`components_v2`](Self::components_v2) share one
+/// slot, so the last call wins.
 pub struct ResponseBuilder {
     ctx: Context,
     content: Option<String>,
     embeds: Vec<Embed>,
-    view: Option<Box<dyn InteractiveView>>,
-    components_v2: Option<crate::ui::ComponentsV2>,
+    view: Option<ViewValue>,
     ephemeral: bool,
     files: Vec<std::path::PathBuf>,
+}
+
+/// A view accepted by [`ResponseBuilder::view`]: an interactive view
+/// (buttons/selects with callbacks) or a Components V2 layout, mirroring
+/// discord.py where `LayoutView` is a `View`.
+pub enum ViewValue {
+    /// Interactive view; its components ride on a normal message.
+    Interactive(Box<dyn InteractiveView>),
+    /// Components V2 layout; sent with the `IS_COMPONENTS_V2` flag and
+    /// mutually exclusive with content, embeds and builder files.
+    ComponentsV2(crate::ui::ComponentsV2),
+}
+
+/// Conversion into [`ViewValue`] for [`ResponseBuilder::view`].
+///
+/// Implemented for every [`InteractiveView`] and for
+/// [`ComponentsV2`](crate::ui::ComponentsV2), so
+/// `ctx.response().view(layout).send().await` works with either.
+pub trait IntoView {
+    /// Convert into the representation used by the response builder.
+    fn into_view_value(self) -> ViewValue;
+}
+
+impl<T: InteractiveView> IntoView for T {
+    fn into_view_value(self) -> ViewValue {
+        ViewValue::Interactive(Box::new(self))
+    }
+}
+
+impl IntoView for crate::ui::ComponentsV2 {
+    fn into_view_value(self) -> ViewValue {
+        ViewValue::ComponentsV2(self)
+    }
 }
 
 impl ResponseBuilder {
@@ -1820,16 +1875,20 @@ impl ResponseBuilder {
         self
     }
 
-    /// Attach an interactive view; its components ride on the message and
-    /// handlers are registered with the usual timeout cleanup.
-    pub fn view(mut self, view: impl InteractiveView) -> Self {
-        self.view = Some(Box::new(view));
+    /// Attach a view: an interactive view (components ride on the
+    /// message, handlers registered with the usual timeout cleanup) or
+    /// a Components V2 layout, which routes exactly like
+    /// [`components_v2`](Self::components_v2). Shares one slot with
+    /// `components_v2`; the last call wins.
+    pub fn view(mut self, view: impl IntoView) -> Self {
+        self.view = Some(view.into_view_value());
         self
     }
 
     /// Send a Components V2 layout instead of content/embeds/view.
+    /// Equivalent to `view(layout)`; shares the view slot, last call wins.
     pub fn components_v2(mut self, layout: crate::ui::ComponentsV2) -> Self {
-        self.components_v2 = Some(layout);
+        self.view = Some(ViewValue::ComponentsV2(layout));
         self
     }
 
@@ -1849,23 +1908,19 @@ impl ResponseBuilder {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.components_v2.is_some()
-            && (self.content.is_some()
-                || !self.embeds.is_empty()
-                || self.view.is_some()
-                || !self.files.is_empty())
+        if matches!(self.view, Some(ViewValue::ComponentsV2(_)))
+            && (self.content.is_some() || !self.embeds.is_empty() || !self.files.is_empty())
         {
             return Err(Error::other(
-                "Components V2 cannot be combined with content, embeds, view or builder files;                  put text in the layout and attach files via ComponentsV2::attachment",
+                "Components V2 cannot be combined with content, embeds or builder files;                  put text in the layout and attach files via ComponentsV2::attachment",
             ));
         }
         if self.embeds.len() > 10 {
             return Err(Error::other("a message carries at most 10 embeds"));
         }
-        if self.components_v2.is_none()
+        if self.view.is_none()
             && self.content.is_none()
             && self.embeds.is_empty()
-            && self.view.is_none()
             && self.files.is_empty()
         {
             return Err(Error::other(
@@ -1875,6 +1930,28 @@ impl ResponseBuilder {
         Ok(())
     }
 
+    async fn send_components_v2_layout(
+        ephemeral: bool,
+        ctx: &Context,
+        layout: crate::ui::ComponentsV2,
+    ) -> Result<Message> {
+        if ctx.test_sink.is_some() {
+            layout.into_parts()?;
+            return Ok(ctx
+                .record_test_message(RecordedKind::ComponentsV2, None, None, ephemeral)
+                .expect("test sink checked above"));
+        }
+        if let Some(interaction) = &ctx.interaction {
+            ctx.respond_components_v2_inner(layout, ephemeral).await?;
+            return interaction.get_response(&ctx.http).await;
+        }
+        let receipt = ctx.send_components_v2(layout).await?;
+        let mut message = Message::default();
+        message.id = receipt.id;
+        message.channel_id = receipt.channel_id;
+        Ok(message)
+    }
+
     /// Send the built response and return the created message (for
     /// Components V2 on a prefix context, a message carrying the receipt
     /// ID/channel; inspect layouts via `send_components_v2` when the raw
@@ -1882,26 +1959,15 @@ impl ResponseBuilder {
     pub async fn send(self) -> Result<Message> {
         self.validate()?;
         let ctx = self.ctx.clone();
-        if let Some(layout) = self.components_v2 {
-            if ctx.test_sink.is_some() {
-                layout.into_parts()?;
-                return Ok(ctx
-                    .record_test_message(RecordedKind::ComponentsV2, None, None, self.ephemeral)
-                    .expect("test sink checked above"));
+        let view = match self.view {
+            Some(ViewValue::ComponentsV2(layout)) => {
+                return Self::send_components_v2_layout(self.ephemeral, &ctx, layout).await;
             }
-            if let Some(interaction) = &ctx.interaction {
-                ctx.respond_components_v2_inner(layout, self.ephemeral)
-                    .await?;
-                return interaction.get_response(&ctx.http).await;
-            }
-            let receipt = ctx.send_components_v2(layout).await?;
-            let mut message = Message::default();
-            message.id = receipt.id;
-            message.channel_id = receipt.channel_id;
-            return Ok(message);
-        }
+            Some(ViewValue::Interactive(view)) => Some(view),
+            None => None,
+        };
 
-        let components = self.view.as_ref().map(|view| view.components());
+        let components = view.as_ref().map(|view| view.components());
         if ctx.test_sink.is_some() {
             let kind = if self.ephemeral {
                 RecordedKind::Ephemeral
@@ -1916,7 +1982,7 @@ impl ResponseBuilder {
                     self.ephemeral,
                 )
                 .expect("test sink checked above");
-            if let Some(view) = self.view {
+            if let Some(view) = view {
                 ctx.state
                     .ui
                     .register_boxed(message.clone(), view, ctx.clone())
@@ -1973,7 +2039,7 @@ impl ResponseBuilder {
                 .await
                 .map_err(api_err)?
         };
-        if let Some(view) = self.view {
+        if let Some(view) = view {
             ctx.state
                 .ui
                 .register_boxed(message.clone(), view, ctx.clone())
@@ -2072,6 +2138,20 @@ mod moderation_tests {
             .is_ok());
         let layout = || ComponentsV2::new().component(TextDisplay::new("x"));
         assert!(ctx.response().components_v2(layout()).validate().is_ok());
+        // view(layout) is the same slot: valid alone, conflict with content.
+        assert!(ctx.response().view(layout()).validate().is_ok());
+        assert!(ctx
+            .response()
+            .content("hi")
+            .view(layout())
+            .validate()
+            .is_err());
+        assert!(ctx
+            .response()
+            .view(layout())
+            .ephemeral(true)
+            .validate()
+            .is_ok());
         let conflict = ctx.response().content("hi").components_v2(layout());
         assert!(conflict
             .validate()
